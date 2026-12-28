@@ -5,16 +5,40 @@ import base64, difflib, json, os, re, time, hashlib, urllib.parse, urllib.reques
 DD = "https://dandan.wenjian.de/wenjian/api/v2"
 UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
 SIZE = 32
-PALETTE = [16777215, 16777215, 16777215, 16777164, 13434828, 13434879, 16767462, 13428735]
+PALETTE = [
+    (190, 100, 100),   # 砖红   #BE6464
+    (160, 90, 90),     # 暗红   #A05A5A
+    (160, 200, 140),   # 浅绿   #A0C88C
+    (200, 170, 110),   # 米黄   #C8AA6E
+    (200, 200, 200),   # 浅灰   #C8C8C8
+    (220, 220, 220),   # 近白   #DCDCDC
+    (200, 150, 140),   # 浅粉   #C8968C
+    (150, 130, 190),   # 淡紫   #9682BE
+    (150, 190, 200),   # 淡青   #96BEC8
+    (120, 160, 170),   # 蓝灰   #78A0AA
+]
 
 
-def pick_color(txt, t):
-    """按内容+时间做稳定散列，在白/淡黄/淡绿/淡青/淡粉/淡蓝之间分配，模拟电影天堂的柔和弹幕色"""
-    h = 0
-    for ch in txt:
-        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
-    h = (h ^ int(t * 10)) & 0xFFFFFFFF
-    return PALETTE[h % len(PALETTE)]
+def _pack(c):
+    r, g, b = c
+    v = (r << 16) | (g << 8) | b
+    return v - (1 << 32) if v >= (1 << 31) else v
+
+
+PALETTE_INT = [_pack(c) for c in PALETTE]
+
+
+def nearest(color_int):
+    """把任意 RGB 映射到调色盘里最接近的颜色"""
+    r = (color_int >> 16) & 0xFF
+    g = (color_int >> 8) & 0xFF
+    b = color_int & 0xFF
+    best, bi = 1 << 30, 0
+    for i, (pr, pg, pb) in enumerate(PALETTE):
+        d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2
+        if d < best:
+            best, bi = d, i
+    return PALETTE_INT[bi]
 
 REPO = os.environ.get("DM_REPO", "lf188dns/dytv")
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
@@ -90,7 +114,7 @@ def to_xml(cmts):
         txt = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         if mode not in (1, 4, 5):
             mode = 1
-        out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t, mode, SIZE, pick_color(txt, t), txt))
+        out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t, mode, SIZE, nearest(color), txt))
         n += 1
     out.append("</i>")
     return "".join(out), n
