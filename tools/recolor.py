@@ -4,7 +4,17 @@ import base64, json, os, re, sys, urllib.parse, urllib.request, urllib.error
 
 REPO = os.environ.get("DM_REPO", "lf188dns/dytv")
 TOKEN = os.environ["GITHUB_TOKEN"]
-COLOR = int(os.environ.get("DM_COLOR", "16777215"))
+PALETTE = [16777215, 16777215, 16777215, 16777164, 13434828, 13434879, 16767462, 13428735]
+
+
+def pick_color(txt, t):
+    """按内容+时间做稳定散列，在白/淡黄/淡绿/淡青/淡粉/淡蓝之间分配，模拟电影天堂的柔和弹幕色"""
+    h = 0
+    for ch in txt:
+        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+    h = (h ^ int(t * 10)) & 0xFFFFFFFF
+    return PALETTE[h % len(PALETTE)]
+
 RAW = "https://raw.githubusercontent.com/%s/main/" % REPO
 
 
@@ -45,9 +55,14 @@ def main():
             def fix(m):
                 p = m.group(1).split(",")
                 if len(p) >= 3:
-                    p[2] = str(COLOR)
-                return '<d p="%s">' % ",".join(p)
-            new = re.sub(r'<d p="([^"]*)">', fix, xml)
+                    body = m.group(2)
+                    try:
+                        tt = float(p[0])
+                    except ValueError:
+                        tt = 0.0
+                    p[2] = str(pick_color(body, tt))
+                return '<d p="%s">%s</d>' % (",".join(p), m.group(2))
+            new = re.sub(r'<d p="([^"]*)">([^<]*)</d>', lambda m: fix(m) + "</d>", xml)
             if new == xml:
                 continue
             code, _ = api("contents/" + urllib.parse.quote(path), "PUT", {
