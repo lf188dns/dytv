@@ -25,6 +25,7 @@ jobs:
           DM_MAX_EP: "0"
           DM_MAX_CMT: "12000"
           DM_LIMIT_MB: "700"
+          DM_DENS: "1"
           DM_REFRESH_MIN: "48"
           DM_REFRESH_MAX: "6"
         run: |
