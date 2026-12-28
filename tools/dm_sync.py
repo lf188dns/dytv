@@ -239,32 +239,32 @@ def save_state(st, sha, msg="chore: 更新分仓状态"):
 
 
 def rotate(st, log):
-    """当前仓装不下了：新建下一个带序号分的仓 dytv-02、dytv-03…（名字带序号，防误删）"""
-    n = int(st.get("seq", 1)) + 1
-    name = "%s-%02d" % (REPO_NAME, n)
-    code, _ = api("https://api.github.com/repos/%s/%s" % (OWNER, name))
-    if code == 404:
-        if not PAT:
-            log.append("!! 需要建新仓 %s，但没有 DM_PAT，跳过建仓" % name)
-            raise RuntimeError("缺 DM_PAT")
-        c2, _ = api("https://api.github.com/user/repos", "POST", {
-            "name": name, "private": False, "auto_init": True,
-            "description": "第 %02d 号弹幕静态仓（自动创建，请勿删除）" % n,
-            "has_issues": False, "has_wiki": False, "has_projects": False}, tok=PAT)
-        if c2 != 201:
-            log.append("!! 建仓失败 %s HTTP %s" % (name, c2))
-            raise RuntimeError("建仓失败")
-        log.append("++ 已新建第 %02d 号仓 %s（请勿删除）" % (n, name))
-        time.sleep(8)
-    st["seq"] = n
-    st["active"] = name
-    st["used"] = 0
-    st.setdefault("repos", []).append({"no": n, "name": name, "used": 0,
-                                      "note": "第 %02d 号仓（勿删）" % n})
+    """当前仓装不下了：切到下一个【预建】的带序号仓 dytv-02、dytv-03…
+    预建仓已由助手批量创建（dytv-02 ~ dytv-10），运行时不需要任何建仓权限，
+    因此不再依赖 DM_PAT；全部用尽时只在日志里告警，绝不中断整轮任务。"""
+    cur = int(st.get("seq", 1))
+    for n in range(cur + 1, cur + 21):
+        name = "%s-%02d" % (REPO_NAME if "-" not in REPO_NAME else REPO_NAME.split("-")[0], n)
+        code, _ = api("https://api.github.com/repos/%s/%s" % (OWNER, name))
+        if code == 200:
+            st["seq"] = n
+            st["active"] = name
+            st["used"] = 0
+            st.setdefault("repos", []).append({"no": n, "name": name, "used": 0,
+                                              "note": "第 %02d 号仓（勿删）" % n})
+            log.append("++ 已切到第 %02d 号预建仓 %s（请勿删除）" % (n, name))
+            return st
+        if code != 404:
+            log.append("!! 探测 %s 失败 HTTP %s，找下一个" % (name, code))
+    log.append("!! 第 %02d 号起没有可用的预建仓了，继续写入 %s（容量告急需新增仓库）"
+               % (cur + 1, st.get("active")))
+    st["exhausted"] = True
     return st
 
 
 def ensure_room(st, log, need):
+    if st.get("exhausted"):
+        return st
     if st.get("used", 0) + need <= LIMIT_MB * 1024 * 1024:
         return st
     st = rotate(st, log)
