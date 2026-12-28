@@ -9,6 +9,7 @@ REPO = os.environ.get("DM_REPO", "lf188dns/dytv")
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
 MAX_DRAMA_PER_RUN = int(os.environ.get("DM_MAX_DRAMA", "2"))
 MAX_EP = int(os.environ.get("DM_MAX_EP", "40"))
+MAX_CMT = int(os.environ.get("DM_MAX_CMT", "25000"))
 
 
 def norm(s):
@@ -19,7 +20,7 @@ def slug(name):
     return hashlib.md5(norm(name).encode("utf-8")).hexdigest()[:10]
 
 
-def get(url, timeout=25, tries=3):
+def get(url, timeout=25, tries=4):
     last = None
     for i in range(tries):
         try:
@@ -28,9 +29,7 @@ def get(url, timeout=25, tries=3):
                 return json.loads(r.read().decode("utf-8", "ignore"))
         except urllib.error.HTTPError as e:
             last = e
-            if e.code == 429:
-                time.sleep(3 * (i + 1)); continue
-            time.sleep(1)
+            time.sleep(20 * (i + 1) if e.code == 429 else 2)
         except Exception as e:
             last = e; time.sleep(1)
     raise last
@@ -61,6 +60,7 @@ def put_file(path, content, msg):
 
 
 def to_xml(cmts):
+    cmts = cmts[:MAX_CMT]
     out = ['<?xml version="1.0" encoding="UTF-8"?><i><chatserver>chat.bilibili.com</chatserver>'
            '<chatid>1</chatid><mission>0</mission><maxlimit>100000</maxlimit><state>0</state>'
            '<real_name>0</real_name><source>k-v</source>']
@@ -160,7 +160,7 @@ def fetch_one(title, log):
             log.append("%s 第%d集 %d条 已提交" % (title, no, n))
         else:
             log.append("%s 第%d集 提交失败 HTTP %s" % (title, no, code))
-        time.sleep(0.2)
+        time.sleep(3.0)
     return done
 
 
