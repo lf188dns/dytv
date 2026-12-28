@@ -96,9 +96,10 @@ def main():
                 print("fetch fail", path, e)
                 continue
             new = cap(re.sub(r'<d p="([^"]*)">([^<]*)</d>', style, xml))
-            if len(new.encode()) < best_size * 0.9:      # 防丢数据
+            got, want = new.count('<d p='), min(xml.count('<d p='), CAP)
+            if got != want:                             # 防丢数据：条数必须等于 min(原条数, 上限)
                 skipped += 1
-                print("guard skip", path, len(new), best_size)
+                print("guard skip", path, got, want)
                 continue
             if new == xml:
                 continue
