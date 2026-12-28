@@ -114,7 +114,7 @@ def to_xml(cmts):
         txt = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         if mode not in (1, 4, 5):
             mode = 1
-        out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t, mode, SIZE, nearest(color), txt))
+        out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t, mode, SIZE, pick(txt, t), txt))
         n += 1
     out.append("</i>")
     return "".join(out), n
