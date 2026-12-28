@@ -23,7 +23,7 @@ jobs:
           DM_RUN_HOURS: "5.8"
           DM_POLL: "45"
           DM_MAX_EP: "0"
-          DM_MAX_CMT: "12000"
+          DM_MAX_CMT: "20000"
           DM_LIMIT_MB: "700"
           DM_DENS: "8"
           DM_REFRESH_MIN: "48"
