@@ -312,6 +312,12 @@ def upd_index(title, real, sl, repo):
 
 
 # ---------------- 抓一部剧（整部，压缩存） ----------------
+def drama_uses_gz(repo, sl):
+    """这部剧已有裸 .xml 就继续写 .xml（客户端直取，v27 老路），否则才写 .gz"""
+    code, _ = gh(repo, "contents/" + urllib.parse.quote("xml/%s/1.xml" % sl))
+    return code != 200
+
+
 def fetch_one(title, log, sl=None):
     sl = sl or slug(title)
     hit = resolve(title)
@@ -327,6 +333,7 @@ def fetch_one(title, log, sl=None):
     repo = st["active"]
     log.append("%s -> 命中 %s（%d 集）｜写入 %s" % (title, real, len(nos), repo))
     upd_index(title, real, sl, repo)
+    use_gz = drama_uses_gz(repo, sl)
     done = 0
     first = nos[0] if nos else 0
     for no in nos:
@@ -343,15 +350,20 @@ def fetch_one(title, log, sl=None):
         if no == first and n < 30:
             log.append("%s: 首集仅 %d 条，疑错配 %s，放弃本剧" % (title, n, real))
             return 0, False
-        gz = gzip.compress(xml.encode("utf-8"), 9)
-        code = put_gz(repo, "xml/%s/%d.xml.gz" % (sl, no), gz, "dm: %s 第%d集 %d条" % (title, no, n))
+        if use_gz:
+            raw = gzip.compress(xml.encode("utf-8"), 9)
+            path = "xml/%s/%d.xml.gz" % (sl, no)
+        else:
+            raw = xml.encode("utf-8")
+            path = "xml/%s/%d.xml" % (sl, no)
+        code = put_gz(repo, path, raw, "dm: %s 第%d集 %d条" % (title, no, n))
         if code in (200, 201):
             done += 1
-            st["used"] = int(st.get("used", 0)) + len(gz)
+            st["used"] = int(st.get("used", 0)) + len(raw)
             for it in st.get("repos", []):
                 if it.get("name") == repo:
-                    it["used"] = int(it.get("used", 0)) + len(gz)
-            log.append("%s 第%d集 %d条 %.0fKB 已存 %s" % (title, no, n, len(gz) / 1024.0, repo))
+                    it["used"] = int(it.get("used", 0)) + len(raw)
+            log.append("%s 第%d集 %d条 %.0fKB 已存 %s（%s）" % (title, no, n, len(raw) / 1024.0, repo, "gz" if use_gz else "xml"))
         else:
             log.append("%s 第%d集 提交失败 HTTP %s" % (title, no, code))
         time.sleep(2.2)
