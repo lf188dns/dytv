@@ -125,8 +125,8 @@ def to_xml(cmts):
             t2 = 0.3 + zero_i * 0.05
             zero_i += 1
         sec = int(t2)
-        if dens.get(sec, 0) >= DENS:
-            continue                        # 该秒已满：丢弃超额（保持时间轴准确，不往后堆）
+        if DENS > 0 and dens.get(sec, 0) >= DENS:
+            continue                        # 限密度模式下：该秒满了就丢弃（默认不启用，全保留）
         dens[sec] = dens.get(sec, 0) + 1
         txt2 = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t2, mode, SIZE, pick(txt2, t2), txt2))
@@ -221,7 +221,7 @@ PAT = os.environ.get("DM_PAT", "")                     # 建新仓 / 自续跑 �
 LIMIT_MB = int(os.environ.get("DM_LIMIT_MB", "700"))   # 单仓软上限，满了自动开下一个仓
 MAX_CMT = int(os.environ.get("DM_MAX_CMT", "12000"))
 MAX_EP = int(os.environ.get("DM_MAX_EP", "0"))         # 0 = 整部剧全部集
-DENS = int(os.environ.get("DM_DENS", "60"))             # 每秒最多上屏几条（防抖，越小越稀）
+DENS = int(os.environ.get("DM_DENS", "0"))              # 每秒最多上屏几条；0=不限（全保留，只摊开0秒）
 WATCH = os.environ.get("DM_WATCH", "0") == "1"          # 1 = 常驻守望（有上报立刻灌）
 RUN_HOURS = float(os.environ.get("DM_RUN_HOURS", "5.8"))
 REFRESH_MIN_H = float(os.environ.get("DM_REFRESH_MIN", "48"))   # 收录满 48 小时才做增量刷新
