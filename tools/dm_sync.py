@@ -239,6 +239,9 @@ RUN_HOURS = float(os.environ.get("DM_RUN_HOURS", "5.8"))
 REFRESH_MIN_H = float(os.environ.get("DM_REFRESH_MIN", "48"))   # 收录满 48 小时才做增量刷新
 REFRESH_MAX = int(os.environ.get("DM_REFRESH_MAX", "6"))        # 每轮最多刷新几部
 REFRESHED = []                                                  # 本轮已刷过的剧
+MIN_WRITE = int(os.environ.get("DM_MIN_KB", "50")) * 1024        # 生成内容小于这个就不写仓库（防空壳）
+AUDIT_BAD = 2048                                                 # 巡检：文件小于 2KB 视为空壳要修
+AUDIT_MAX = int(os.environ.get("DM_AUDIT_MAX", "40"))             # 每轮巡检最多修几集
 POLL = int(os.environ.get("DM_POLL", "45"))            # 空闲时轮询频道的间隔（秒）
 NTFY = os.environ.get("DM_NTFY", "dytv-q-8f3a2c")
 EST_EP_BYTES = 780 * 1024                              # 裸 xml 每集约 0.76MB，留点余量
@@ -438,6 +441,10 @@ def fetch_one(title, log, sl=None, year="", eps=0):
         if no == first and n < 30:
             log.append("%s: 首集仅 %d 条，疑错配 %s，放弃本剧" % (title, n, real))
             return 0, False
+        _raw_len = len(xml.encode("utf-8"))
+        if _raw_len < MIN_WRITE:
+            log.append("%s 第%d集 内容仅 %d条/%.0fKB（疑空壳），跳过不写" % (title, no, n, _raw_len / 1024.0))
+            continue
         if use_gz:
             raw = gzip.compress(xml.encode("utf-8"), 9)
             path = "xml/%s/%d.xml.gz" % (sl, no)
@@ -648,11 +655,92 @@ def redispatch(log):
     log.append("续跑 dispatch HTTP %s" % code)
 
 
+# ---------------- 巡检自愈：把空壳/过小文件自动补回来 ----------------
+
+def audit(log):
+    """扫全库，把 0 字节或 <2KB 的空壳集重新抓一遍补上（每轮最多 AUDIT_MAX 集）"""
+    idx, _isha = read_json_file("index.json", {})
+    idx = idx or {}
+    groups = {}
+    for k, v in idx.items():
+        sl = str(v).split("@")[0]
+        groups.setdefault(sl, [])
+        if k not in groups[sl]:
+            groups[sl].append(k)
+    seen, _asha = read_json_file("audit.json", {})
+    seen = seen or {}
+    now = time.time()
+    fixed = 0
+    for sl, keys in groups.items():
+        if fixed >= AUDIT_MAX:
+            break
+        key = sorted(keys)[0]
+        title = key.split("#")[0]
+        year = key.split("#")[1] if "#" in key else ""
+        try:
+            d = list_dir(REPO, sl)
+        except Exception:
+            continue
+        bad = [no for no, b in d.items() if b < AUDIT_BAD]
+        if not bad:
+            continue
+        bad = [no for no in bad if now - float(seen.get("%s#%d" % (sl, no), 0) or 0) > 7 * 86400]
+        if not bad:
+            continue
+        log.append("巡检：%s(%s) 发现 %d 集空壳 %s" % (title, sl, len(bad), sorted(bad)[:10]))
+        hit = resolve(title, year, 0)
+        if not hit:
+            log.append("巡检：%s 源上找不到，跳过" % title)
+            continue
+        real, eps = hit
+        for no in sorted(bad):
+            if fixed >= AUDIT_MAX:
+                break
+            if no not in eps:
+                seen["%s#%d" % (sl, no)] = now
+                continue
+            try:
+                dd = get(DD + "/comment/%s?withRelated=true&chConvert=0" % eps[no])
+            except Exception as e:
+                log.append("巡检 %s 第%d集 抓取失败 %s" % (title, no, e))
+                continue
+            xml, n = to_xml(dd.get("comments") or [])
+            raw = xml.encode("utf-8")
+            if len(raw) < MIN_WRITE:
+                log.append("巡检 %s 第%d集 源仅 %d 条，留待下次" % (title, no, n))
+                seen["%s#%d" % (sl, no)] = now
+                continue
+            p = urllib.parse.quote("xml/%s/%d.xml" % (sl, no))
+            code, cur = gh(full(REPO), "contents/" + p)
+            body = {"message": "dm: 巡检修复 %s 第%d集 %d条" % (title, no, n),
+                    "branch": "main", "content": base64.b64encode(raw).decode()}
+            if code == 200 and isinstance(cur, dict) and cur.get("sha"):
+                body["sha"] = cur["sha"]
+            c2 = gh(full(REPO), "contents/" + p, "PUT", body)[0]
+            log.append("巡检 %s 第%d集 已修复 %d条 %.0fKB -> %s" % (title, no, n, len(raw) / 1024.0, c2))
+            if c2 in (200, 201):
+                fixed += 1
+                seen.pop("%s#%d" % (sl, no), None)
+            time.sleep(2.2)
+    try:
+        write_json_file("audit.json", seen, "dm: 巡检记录")
+    except Exception:
+        pass
+    if fixed:
+        log.append("巡检完成：修复 %d 集" % fixed)
+    return fixed
+
+
 def main(event, context):
     log = ["== %s 启动 WATCH=%s ==" % (time.strftime("%Y-%m-%d %H:%M:%S"), WATCH)]
     if not TOKEN:
         return {"ok": False, "msg": "缺 GITHUB_TOKEN"}
     end = time.time() + RUN_HOURS * 3600
+    try:
+        audit(log)
+    except Exception as e:
+        log.append("巡检异常 %s" % e)
+    write_log(log)
     seen = set()
     refreshed = 0
     defer = {}          # 剧名 -> 解禁时间（源限流时先挂起，去干别的）
