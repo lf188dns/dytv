@@ -168,7 +168,10 @@ LIMIT_MB = int(os.environ.get("DM_LIMIT_MB", "700"))   # 单仓软上限，满�
 MAX_CMT = int(os.environ.get("DM_MAX_CMT", "12000"))
 MAX_EP = int(os.environ.get("DM_MAX_EP", "0"))         # 0 = 整部剧全部集
 WATCH = os.environ.get("DM_WATCH", "0") == "1"          # 1 = 常驻守望（有上报立刻灌）
-RUN_HOURS = float(os.environ.get("DM_RUN_HOURS", "5.4"))
+RUN_HOURS = float(os.environ.get("DM_RUN_HOURS", "5.8"))
+REFRESH_MIN_H = float(os.environ.get("DM_REFRESH_MIN", "48"))   # 收录满 48 小时才做增量刷新
+REFRESH_MAX = int(os.environ.get("DM_REFRESH_MAX", "6"))        # 每轮最多刷新几部
+REFRESHED = []                                                  # 本轮已刷过的剧
 POLL = int(os.environ.get("DM_POLL", "45"))            # 空闲时轮询频道的间隔（秒）
 NTFY = os.environ.get("DM_NTFY", "dytv-q-8f3a2c")
 EST_EP_BYTES = 780 * 1024                              # 裸 xml 每集约 0.76MB，留点余量
@@ -373,7 +376,117 @@ def fetch_one(title, log, sl=None):
             log.append("%s 第%d集 提交失败 HTTP %s" % (title, no, code))
         time.sleep(2.2)
     save_state(st, sha, "dm: 分仓用量 +%d" % done)
+    if done > 0:
+        try:
+            meta, msha = load_meta()
+            meta[title] = {"slug": sl, "repo": repo, "ts": time.time()}
+            save_meta(meta, msha, "meta: 已收录 " + title)
+        except Exception:
+            pass
     return done, True
+
+
+# ---------------- 增量刷新（源里弹幕变多了就更新） ----------------
+META_PATH = "meta.json"
+
+
+def load_meta():
+    m, sha = read_json_file(META_PATH, {})
+    return (m if isinstance(m, dict) else {}), sha
+
+
+def save_meta(m, sha, msg):
+    return write_json_file(META_PATH, m, msg, sha)
+
+
+def list_dir(repo, sl):
+    """返回 {集号: 已存字节数}（只算裸 .xml）"""
+    code, d = gh(full(repo), "contents/" + urllib.parse.quote("xml/%s" % sl))
+    out = {}
+    if code != 200 or not isinstance(d, list):
+        return out
+    for it in d:
+        n = it.get("name") or ""
+        if not n.endswith(".xml"):
+            continue
+        try:
+            out[int(n[:-4])] = int(it.get("size") or 0)
+        except ValueError:
+            pass
+    return out
+
+
+def pick_refresh(log):
+    """挑一部最久没刷新的剧（按 meta 里的时间戳，没有时间戳的优先）"""
+    idx, _ = read_json_file("index.json", {})
+    if not isinstance(idx, dict):
+        return None
+    meta, _ = load_meta()
+    now = time.time()
+    cands = []
+    for t in idx:
+        if not t or t.startswith("_"):
+            continue
+        ts = float((meta.get(t) or {}).get("ts") or 0)
+        if now - ts >= REFRESH_MIN_H * 3600:
+            cands.append((ts, t))
+    cands.sort()
+    for ts, t in cands[:30]:
+        if t not in REFRESHED:
+            return t
+    return None
+
+
+def refresh_one(title, log):
+    """增量刷新：逐集重抓，只有字节数明显变多才覆盖，条数没涨就不动"""
+    idx, _ = read_json_file("index.json", {})
+    val = idx.get(title) or ""
+    sl = ""
+    repo = REPO_NAME
+    if isinstance(val, str) and val:
+        parts = val.split("@")
+        sl = parts[0]
+        if len(parts) > 1 and parts[1]:
+            repo = parts[1]
+    meta, msha = load_meta()
+    ent = dict(meta.get(title) or {})
+    sl = sl or ent.get("slug") or slug(title)
+    repo = ent.get("repo") or repo
+    hit = resolve(title)
+    if not hit:
+        log.append("[刷新] %s 上游已查不到，稍后再试" % title)
+        return 0
+    real, eps = hit
+    cur = list_dir(repo, sl)
+    if not cur:
+        log.append("[刷新] %s 本地无文件，跳过" % title)
+        return 0
+    grown = 0
+    for no in sorted(eps):
+        if no not in cur:
+            continue
+        try:
+            d = get(DD + "/comment/%s?withRelated=true&chConvert=0" % eps[no])
+        except Exception:
+            continue
+        xml, n = to_xml(d.get("comments") or [])
+        if n == 0:
+            continue
+        raw = xml.encode("utf-8")
+        if len(raw) < cur[no] * 1.03 + 2048:
+            continue
+        code = put_gz(repo, "xml/%s/%d.xml" % (sl, no), raw,
+                      "dm: %s 第%d集 增量更新 %d条" % (title, no, n))
+        log.append("[刷新] %s 第%d集 %d条 %dKB→%dKB HTTP %s"
+                   % (title, no, n, cur[no] // 1024, len(raw) // 1024, code))
+        if code in (200, 201):
+            grown += 1
+        time.sleep(1.5)
+    ent.update({"slug": sl, "repo": repo, "ts": time.time()})
+    meta[title] = ent
+    save_meta(meta, msha, "meta: 已刷新 %s" % title)
+    log.append("[刷新] %s 结束，更新 %d 集" % (title, grown))
+    return grown
 
 
 # ---------------- 候选（排队，先上报先灌） ----------------
@@ -454,6 +567,7 @@ def main(event, context):
         return {"ok": False, "msg": "缺 GITHUB_TOKEN"}
     end = time.time() + RUN_HOURS * 3600
     seen = set()
+    refreshed = 0
     total = 0
     processed = 0
     while True:
@@ -473,6 +587,18 @@ def main(event, context):
                    {"message": "dm: 队列完成 " + t, "branch": "main"})
             write_log(log)
             continue
+        if WATCH and refreshed < REFRESH_MAX and time.time() < end - 300:
+            t = pick_refresh(log)
+            if t:
+                REFRESHED.append(t)
+                refreshed += 1
+                log.append("== 增量刷新 %d/%d: %s ==" % (refreshed, REFRESH_MAX, t))
+                try:
+                    refresh_one(t, log)
+                except Exception as e:
+                    log.append("刷新异常 %s" % e)
+                write_log(log)
+                continue
         if not WATCH or time.time() >= end - 90:
             redispatch(log) if WATCH else None
             break
