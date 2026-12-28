@@ -237,9 +237,12 @@ def upd_index(title, real, sl):
         except Exception:
             idx = {}
     keys = [title, re.sub(r"[0-9０-９]+", "", re.split(r"[（(\[【]", real)[0]).strip()]
+    before = dict(idx)
     for k in keys:
         if k and k not in idx:
             idx[k] = sl
+    if idx == before:            # 内容没变就别再提交一次，免得刷 commit
+        return 200
     body = {"message": "index: " + title, "content": base64.b64encode(
         json.dumps(idx, ensure_ascii=False, indent=1).encode()).decode(), "branch": "main"}
     if sha:
