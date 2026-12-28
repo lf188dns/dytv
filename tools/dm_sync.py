@@ -116,7 +116,13 @@ def clean(t):
     return norm(t)
 
 
-def resolve(title):
+def _year_of(a):
+    sd = str(a.get("startDate") or "")
+    m = re.match(r"(\d{4})", sd)
+    return int(m.group(1)) if m else 0
+
+
+def resolve(title, year="", eps=0):
     res = get(DD + "/search/anime?keyword=" + urllib.parse.quote(title))
     animes = res.get("animes") or []
     if not animes:
@@ -137,6 +143,29 @@ def resolve(title):
         # 季数要一致：剧名没写“第X季”就不要选带“第X季”的
         if ("季" in n) and ("季" not in want):
             score -= 0.25
+        # 同名不同版（真人/动漫、不同年份）：用年份 + 集数把候选分开
+        try:
+            wy = int(str(year).strip()[:4]) if str(year).strip() else 0
+        except ValueError:
+            wy = 0
+        if wy:
+            cy = _year_of(a)
+            if cy:
+                d = abs(cy - wy)
+                score += {0: 0.30, 1: 0.12, 2: 0.0}.get(d, -0.18)
+        try:
+            want_eps = int(eps)
+        except (TypeError, ValueError):
+            want_eps = 0
+        ec = a.get("episodeCount")
+        if want_eps and isinstance(ec, (int, float)) and ec > 0:
+            dd = abs(int(ec) - want_eps)
+            if dd <= 2:
+                score += 0.25
+            elif dd <= 8:
+                score += 0.10
+            elif dd > max(10, int(want_eps * 0.25)):
+                score -= 0.20
         if best is None or score > best[0]:
             best = (score, a)
     if best is None or best[0] < 0.45:
@@ -304,16 +333,21 @@ def put_file(path, content, msg):
 
 
 # ---------------- 索引 ----------------
-def upd_index(title, real, sl, repo):
+def upd_index(title, real, sl, repo, year=""):
     idx, sha = read_json_file("index.json", {})
     if not isinstance(idx, dict):
         idx = {}
     val = sl if repo == REPO_NAME else "%s@%s" % (sl, repo)
     before = dict(idx)
-    keys = [title, re.sub(r"[0-9０-９]+", "", re.split(r"[（(\[【]", real)[0]).strip()]
+    keys = [re.sub(r"[0-9０-９]+", "", re.split(r"[（(\[【]", real)[0]).strip()]
+    y = str(year or "").strip()
+    if y and re.match(r"^\d{4}", y):
+        keys.insert(0, "%s#%s" % (title.strip(), y[:4]))   # 同名不同版：按 剧名#年份 分开记
     for k in keys:
         if k and k not in idx:
             idx[k] = val
+    if title.strip() and title.strip() not in idx and not y:
+        idx[title.strip()] = val
     if idx == before:
         return 200
     return write_json_file("index.json", idx, "index: " + title, sha)
@@ -326,9 +360,8 @@ def drama_uses_gz(repo, sl):
     return False
 
 
-def fetch_one(title, log, sl=None):
-    sl = sl or slug(title)
-    hit = resolve(title)
+def fetch_one(title, log, sl=None, year="", eps=0):
+    hit = resolve(title, year, eps)
     if not hit:
         log.append("%s: 上游无此剧" % title)
         return 0, False
@@ -339,8 +372,17 @@ def fetch_one(title, log, sl=None):
     st, sha = load_state()
     st = ensure_room(st, log, len(nos) * EST_EP_BYTES)
     repo = st["active"]
-    log.append("%s -> 命中 %s（%d 集）｜写入 %s" % (title, real, len(nos), repo))
-    upd_index(title, real, sl, repo)
+    y = str(year or "").strip()
+    y4 = y[:4] if re.match(r"^\d{4}", y) else ""
+    if not sl:
+        if list_dir(repo, slug(title)):
+            sl = slug(title)                      # 池里已有同名同版：复用老目录
+        elif y4:
+            sl = slug(title + "#" + y4)            # 同名不同版：目录里带年份，互不干扰
+        else:
+            sl = slug(title)
+    log.append("%s -> 命中 %s（%d 集，源%s）｜写入 %s/%s" % (title, real, len(nos), y4 or "-", repo, sl))
+    upd_index(title, real, sl, repo, year)
     use_gz = drama_uses_gz(repo, sl)
     done = 0
     first = nos[0] if nos else 0
@@ -379,7 +421,8 @@ def fetch_one(title, log, sl=None):
     if done > 0:
         try:
             meta, msha = load_meta()
-            meta[title] = {"slug": sl, "repo": repo, "ts": time.time()}
+            mkey = (title + "#" + y4) if y4 else title
+            meta[mkey] = {"slug": sl, "repo": repo, "ts": time.time(), "year": y4}
             save_meta(meta, msha, "meta: 已收录 " + title)
         except Exception:
             pass
@@ -511,20 +554,26 @@ def ntfy_candidates(log):
         if m.get("event") != "message":
             continue
         nm = (m.get("message") or "").strip()
-        if 1 < len(nm) <= 40 and nm not in out:
-            out.append(nm)          # ntfy 本身按时间正序 → 先上报的排前面（FIFO 排队）
+        parts = nm.split("\t")
+        name = parts[0].strip()
+        yr = parts[1].strip() if len(parts) > 1 else ""
+        ep = parts[2].strip() if len(parts) > 2 else ""
+        if 1 < len(name) <= 40:
+            item = (name, yr, ep)
+            if item not in out:
+                out.append(item)     # ntfy 按时间正序 → 先上报先处理（FIFO 排队）
     if out:
-        log.append("频道待处理 %d 部: %s" % (len(out), ", ".join(out[:6])))
+        log.append("频道待处理 %d 部: %s" % (len(out), ", ".join(x[0] for x in out[:6])))
     return out
 
 
 def candidates(log):
-    out = [(x, None) for x in ntfy_candidates(log)]
+    out = [(x[0], None, x[1], x[2]) for x in ntfy_candidates(log)]
     code, data = gh(REPO, "contents/queue")
     if code == 200:
         for it in data:
             nm = urllib.parse.unquote(it["name"]).replace(".json", "")
-            out.append((nm, None))
+            out.append((nm, None, "", ""))
     code, data = gh(REPO, "contents/watch.txt")
     if code == 200 and data.get("content"):
         for line in base64.b64decode(data["content"]).decode("utf-8", "ignore").splitlines():
@@ -535,12 +584,12 @@ def candidates(log):
                 for i, w in enumerate(parts):
                     if w == "--slug" and i + 1 < len(parts):
                         hint = parts[i + 1]
-                out.append((parts[0], hint))
+                out.append((parts[0], hint, "", ""))
     seen, res = [], []
-    for nm, hint in out:
+    for nm, hint, yr, ep in out:
         if nm not in seen:
             seen.append(nm)
-            res.append((nm, hint))
+            res.append((nm, hint, yr, ep))
     return res
 
 
@@ -573,10 +622,10 @@ def main(event, context):
     while True:
         todo = [c for c in candidates(log) if c[0] not in seen]
         if todo:
-            t, hint = todo[0]
+            t, hint, tyear, tep = todo[0]
             seen.add(t)
             try:
-                n, ok = fetch_one(t, log, hint)
+                n, ok = fetch_one(t, log, hint, tyear, tep)
             except Exception as e:
                 log.append("%s 处理异常 %s" % (t, e))
                 n, ok = 0, False
