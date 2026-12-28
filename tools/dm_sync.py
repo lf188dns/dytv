@@ -92,11 +92,12 @@ def get(url, timeout=25, tries=2):
 
 
 def to_xml(cmts):
+    """生成弹幕 XML。两条抗抖动处理：
+    1) 同一时刻/同一秒堆太多条 → 按秒限密度（每秒最多 60 条），多出来的顺延到下一秒；
+    2) 源里时间戳为 0 的弹幕（真人剧首集常见几百条）→ 按顺序摊到开头几秒，避免一上来炸屏抖动。
+    """
     cmts = cmts[:MAX_CMT]
-    out = ['<?xml version="1.0" encoding="UTF-8"?><i><chatserver>chat.bilibili.com</chatserver>'
-           '<chatid>1</chatid><mission>0</mission><maxlimit>100000</maxlimit><state>0</state>'
-           '<real_name>0</real_name><source>k-v</source>']
-    n = 0
+    rows = []
     for c in cmts:
         p = (c.get("p") or "").split(",")
         if len(p) < 3:
@@ -108,10 +109,28 @@ def to_xml(cmts):
         txt = (c.get("m") or "").strip()
         if not txt:
             continue
-        txt = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         if mode not in (1, 4, 5):
             mode = 1
-        out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t, mode, SIZE, pick(txt, t), txt))
+        rows.append((t, mode, color, txt))
+    rows.sort(key=lambda r: r[0])
+    out = ['<?xml version="1.0" encoding="UTF-8"?><i><chatserver>chat.bilibili.com</chatserver>'
+           '<chatid>1</chatid><mission>0</mission><maxlimit>100000</maxlimit><state>0</state>'
+           '<real_name>0</real_name><source>k-v</source>']
+    dens = {}
+    zero_i = 0
+    n = 0
+    for t, mode, color, txt in rows:
+        t2 = t
+        if t2 < 0.3:                       # 时间戳为 0 的一批：依次摊到 0.3 秒之后
+            t2 = 0.3 + zero_i * 0.05
+            zero_i += 1
+        guard = 0
+        while dens.get(int(t2), 0) >= 60 and guard < 60:   # 每秒最多 60 条
+            t2 = int(t2) + 1 + round((dens.get(int(t2), 0) % 20) * 0.01, 2)
+            guard += 1
+        dens[int(t2)] = dens.get(int(t2), 0) + 1
+        txt2 = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t2, mode, SIZE, pick(txt2, t2), txt2))
         n += 1
     out.append("</i>")
     return "".join(out), n
