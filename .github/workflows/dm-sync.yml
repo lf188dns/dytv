@@ -16,8 +16,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DM_REPO: lf188dns/dytv
-          DM_MAX_DRAMA: "4"
-          DM_MAX_EP: "60"
+          DM_MAX_DRAMA: "8"
+          DM_MAX_EP: "6"
           DM_MAX_CMT: "12000"
         run: |
           curl -sSL "https://raw.githubusercontent.com/lf188dns/dytv/main/tools/dm_sync.py" -o dm_sync.py
