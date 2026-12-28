@@ -111,7 +111,7 @@ def to_xml(cmts):
         if mode not in (1, 4, 5):
             mode = 1
         rows.append((t, mode, color, txt))
-    rows.sort(key=lambda r: r[0])
+    rows.sort(key=lambda r: r[0])   # 摊开 0 秒后必须重排，保证时间严格单调
     if MAX_CMT > 0 and len(rows) > MAX_CMT:
         # 等间隔抽样（不是砍掉尾巴），保证弹幕铺满整集
         step = len(rows) / float(MAX_CMT)
@@ -203,10 +203,19 @@ def resolve(title, year="", eps=0):
     b = raw.get("bangumi") or raw
     eps = {}
     for e in (b.get("episodes") or []):
-        try:
-            no = int(str(e.get("episodeNumber", "")).strip())
-        except ValueError:
+        # 先导片/预告/花絮不进正片编号，否则整部剧集号会错位（尚公主就是被先导片顶掉第1集）
+        ttl = str(e.get("episodeTitle") or "")
+        if any(bad in ttl for bad in ("先导", "预告", "花絮", "片花", "彩蛋")):
             continue
+        no = 0
+        mm = re.search(r"第\s*(\d+)\s*集", ttl)
+        if mm:
+            no = int(mm.group(1))
+        if no <= 0:
+            try:
+                no = int(str(e.get("episodeNumber", "")).strip())
+            except ValueError:
+                continue
         if no > 0:
             eps[no] = e.get("episodeId")
     if not eps:
