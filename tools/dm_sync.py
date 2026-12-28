@@ -96,7 +96,6 @@ def to_xml(cmts):
     1) 同一时刻/同一秒堆太多条 → 按秒限密度（每秒最多 60 条），多出来的顺延到下一秒；
     2) 源里时间戳为 0 的弹幕（真人剧首集常见几百条）→ 按顺序摊到开头几秒，避免一上来炸屏抖动。
     """
-    cmts = cmts[:MAX_CMT]
     rows = []
     for c in cmts:
         p = (c.get("p") or "").split(",")
@@ -113,6 +112,10 @@ def to_xml(cmts):
             mode = 1
         rows.append((t, mode, color, txt))
     rows.sort(key=lambda r: r[0])
+    if MAX_CMT > 0 and len(rows) > MAX_CMT:
+        # 等间隔抽样（不是砍掉尾巴），保证弹幕铺满整集
+        step = len(rows) / float(MAX_CMT)
+        rows = [rows[int(i * step)] for i in range(MAX_CMT)]
     out = ['<?xml version="1.0" encoding="UTF-8"?><i><chatserver>chat.bilibili.com</chatserver>'
            '<chatid>1</chatid><mission>0</mission><maxlimit>100000</maxlimit><state>0</state>'
            '<real_name>0</real_name><source>k-v</source>']
