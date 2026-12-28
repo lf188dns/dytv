@@ -1,0 +1,182 @@
+# -*- coding: utf-8 -*-
+"""腾讯云 SCF：抓弹幕 → 生成 XML → 提交进 GitHub 静态池仓库"""
+import base64, json, os, re, time, hashlib, urllib.parse, urllib.request, urllib.error
+
+DD = "https://dandan.wenjian.de/wenjian/api/v2"
+UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
+SIZE = 32
+REPO = os.environ.get("DM_REPO", "lf188dns/dytv")
+TOKEN = os.environ.get("GITHUB_TOKEN", "")
+MAX_DRAMA_PER_RUN = int(os.environ.get("DM_MAX_DRAMA", "2"))
+MAX_EP = int(os.environ.get("DM_MAX_EP", "40"))
+
+
+def norm(s):
+    return re.sub(r"[\s:：·・\-—_()（）\[\]【】,.，。!！?？'\"“”‘’]", "", s or "").lower()
+
+
+def slug(name):
+    return hashlib.md5(norm(name).encode("utf-8")).hexdigest()[:10]
+
+
+def get(url, timeout=25, tries=3):
+    last = None
+    for i in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8", "ignore"))
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code == 429:
+                time.sleep(3 * (i + 1)); continue
+            time.sleep(1)
+        except Exception as e:
+            last = e; time.sleep(1)
+    raise last
+
+
+def gh(path, method="GET", data=None):
+    url = "https://api.github.com/repos/%s/%s" % (REPO, path.lstrip("/"))
+    body = json.dumps(data).encode() if data is not None else None
+    req = urllib.request.Request(url, data=body, method=method, headers={
+        "Authorization": "Bearer " + TOKEN, "Accept": "application/vnd.github+json",
+        "User-Agent": "dm-cron", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+
+
+def exists(path):
+    code, _ = gh("contents/" + urllib.parse.quote(path))
+    return code == 200
+
+
+def put_file(path, content, msg):
+    code, _ = gh("contents/" + urllib.parse.quote(path), "PUT", {
+        "message": msg, "content": base64.b64encode(content.encode("utf-8")).decode(), "branch": "main"})
+    return code
+
+
+def to_xml(cmts):
+    out = ['<?xml version="1.0" encoding="UTF-8"?><i><chatserver>chat.bilibili.com</chatserver>'
+           '<chatid>1</chatid><mission>0</mission><maxlimit>100000</maxlimit><state>0</state>'
+           '<real_name>0</real_name><source>k-v</source>']
+    n = 0
+    for c in cmts:
+        p = (c.get("p") or "").split(",")
+        if len(p) < 3:
+            continue
+        try:
+            t = float(p[0]); mode = int(p[1]); color = int(p[2])
+        except ValueError:
+            continue
+        txt = (c.get("m") or "").strip()
+        if not txt:
+            continue
+        txt = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        if mode not in (1, 4, 5):
+            mode = 1
+        out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t, mode, SIZE, color, txt))
+        n += 1
+    out.append("</i>")
+    return "".join(out), n
+
+
+def resolve(title):
+    res = get(DD + "/search/anime?keyword=" + urllib.parse.quote(title))
+    animes = res.get("animes") or []
+    if not animes:
+        return None
+    want = norm(title); best = None
+    for a in animes:
+        n = norm(a.get("animeTitle")); sc = 0
+        if n == want: sc = 3
+        elif want and want in n: sc = 2
+        elif n and n in want: sc = 1
+        if sc and (best is None or sc > best[0]):
+            best = (sc, a)
+    if not best:
+        return None
+    a = best[1]
+    raw = get(DD + "/bangumi/%s" % a["animeId"])
+    b = raw.get("bangumi") or raw
+    eps = {}
+    for e in (b.get("episodes") or []):
+        try:
+            no = int(str(e.get("episodeNumber", "")).strip())
+        except ValueError:
+            continue
+        if no > 0:
+            eps[no] = e.get("episodeId")
+    return eps or None
+
+
+def fetch_one(title, log):
+    sl = slug(title)
+    eps = resolve(title)
+    if not eps:
+        log.append("%s: 上游无此剧" % title); return 0
+    done = 0
+    for no in sorted(eps)[:MAX_EP]:
+        path = "xml/%s/%d.xml" % (sl, no)
+        if exists(path):
+            continue
+        try:
+            d = get(DD + "/comment/%s?withRelated=true&chConvert=0" % eps[no])
+        except Exception as e:
+            log.append("%s 第%d集 抓取失败 %s" % (title, no, e)); continue
+        xml, n = to_xml(d.get("comments") or [])
+        if n == 0:
+            continue
+        code = put_file(path, xml, "dm: %s 第%d集 %d条" % (title, no, n))
+        if code in (200, 201):
+            done += 1
+            log.append("%s 第%d集 %d条 已提交" % (title, no, n))
+        else:
+            log.append("%s 第%d集 提交失败 HTTP %s" % (title, no, code))
+        time.sleep(0.2)
+    return done
+
+
+def candidates(log):
+    """候选剧：仓库 queue/ 目录下的文件名（有人搜就写一个） + watch.txt 里的清单"""
+    out = []
+    code, data = gh("contents/queue")
+    if code == 200:
+        for it in data:
+            nm = urllib.parse.unquote(it["name"]).replace(".json", "")
+            out.append(nm)
+    code, data = gh("contents/watch.txt")
+    if code == 200 and data.get("content"):
+        for line in base64.b64decode(data["content"]).decode("utf-8", "ignore").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                out.append(line.split()[0])
+    seen = []
+    for x in out:
+        if x not in seen:
+            seen.append(x)
+    return seen
+
+
+def main():
+    log = []
+    if not TOKEN:
+        return {"ok": False, "msg": "缺 GITHUB_TOKEN"}
+    cands = candidates(log)
+    log.append("候选: %s" % ", ".join(cands[:10]))
+    total = 0
+    for t in cands[:MAX_DRAMA_PER_RUN]:
+        total += fetch_one(t, log)
+        # 抓完从队列里删掉
+        gh("contents/" + urllib.parse.quote("queue/%s.json" % t), "DELETE",
+           {"message": "dm: 队列完成 " + t, "branch": "main"})
+    return {"ok": True, "committed": total, "log": log}
+
+
+if __name__ == "__main__":
+    r = main()
+    print(json.dumps(r, ensure_ascii=False, indent=1))
