@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """腾讯云 SCF：抓弹幕 → 生成 XML → 提交进 GitHub 静态池仓库"""
-import base64, difflib, json, os, re, time, hashlib, urllib.parse, urllib.request, urllib.error
+import base64, difflib, gzip, json, os, re, time, hashlib, urllib.parse, urllib.request, urllib.error
 
 DD = "https://dandan.wenjian.de/wenjian/api/v2"
 UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
@@ -61,14 +61,6 @@ def nearest(color_int):
     return PALETTE_INT[bi]
 
 
-REPO = os.environ.get("DM_REPO", "lf188dns/dytv")
-TOKEN = os.environ.get("GITHUB_TOKEN", "")
-MAX_DRAMA_PER_RUN = int(os.environ.get("DM_MAX_DRAMA", "3"))
-MAX_EP = int(os.environ.get("DM_MAX_EP", "40"))
-MAX_CMT = int(os.environ.get("DM_MAX_CMT", "25000"))
-NTFY = os.environ.get("DM_NTFY", "dytv-q-8f3a2c")
-
-
 def norm(s):
     return re.sub(r"[\s:：·・\-—_()（）\[\]【】,.，。!！?？'\"“”‘’]", "", s or "").lower()
 
@@ -90,30 +82,6 @@ def get(url, timeout=25, tries=4):
         except Exception as e:
             last = e; time.sleep(1)
     raise last
-
-
-def gh(path, method="GET", data=None):
-    url = "https://api.github.com/repos/%s/%s" % (REPO, path.lstrip("/"))
-    body = json.dumps(data).encode() if data is not None else None
-    req = urllib.request.Request(url, data=body, method=method, headers={
-        "Authorization": "Bearer " + TOKEN, "Accept": "application/vnd.github+json",
-        "User-Agent": "dm-cron", "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return r.status, json.loads(r.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        return e.code, {}
-
-
-def exists(path):
-    code, _ = gh("contents/" + urllib.parse.quote(path))
-    return code == 200
-
-
-def put_file(path, content, msg):
-    code, _ = gh("contents/" + urllib.parse.quote(path), "PUT", {
-        "message": msg, "content": base64.b64encode(content.encode("utf-8")).decode(), "branch": "main"})
-    return code
 
 
 def to_xml(cmts):
@@ -189,69 +157,210 @@ def resolve(title):
     return a["animeTitle"], eps
 
 
-def fetch_one(title, log):
-    return _fetch_one(title, log, None)
+
+# ---------------- 配置 ----------------
+REPO = os.environ.get("DM_REPO", "lf188dns/dytv")      # 01 号仓（索引、日志、状态都放这）
+OWNER = REPO.split("/")[0]
+REPO_NAME = REPO.split("/")[1]
+TOKEN = os.environ.get("GITHUB_TOKEN", "")             # Actions 自带，读写本仓够用
+PAT = os.environ.get("DM_PAT", "")                     # 建新仓 / 自续跑 才需要
+LIMIT_MB = int(os.environ.get("DM_LIMIT_MB", "700"))   # 单仓软上限，满了自动开下一个仓
+MAX_CMT = int(os.environ.get("DM_MAX_CMT", "12000"))
+MAX_EP = int(os.environ.get("DM_MAX_EP", "0"))         # 0 = 整部剧全部集
+WATCH = os.environ.get("DM_WATCH", "0") == "1"          # 1 = 常驻守望（有上报立刻灌）
+RUN_HOURS = float(os.environ.get("DM_RUN_HOURS", "5.4"))
+POLL = int(os.environ.get("DM_POLL", "45"))            # 空闲时轮询频道的间隔（秒）
+NTFY = os.environ.get("DM_NTFY", "dytv-q-8f3a2c")
+EST_EP_BYTES = 260 * 1024                              # 压缩后每集约 0.2MB，留点余量
 
 
-def _fetch_one(title, log, sl=None):
+def api(url, method="GET", data=None, tok=None):
+    t = tok or TOKEN
+    body = json.dumps(data).encode() if data is not None else None
+    req = urllib.request.Request(url, data=body, method=method, headers={
+        "Authorization": "Bearer " + t, "Accept": "application/vnd.github+json",
+        "User-Agent": "dm-cron", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=40) as r:
+            b = r.read()
+            return r.status, (json.loads(b) if b else {})
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+    except Exception:
+        return 0, {}
+
+
+def gh(repo, path, method="GET", data=None):
+    return api("https://api.github.com/repos/%s/%s" % (repo, path.lstrip("/")), method, data)
+
+
+def read_json_file(path, default=None):
+    code, d = gh(REPO, "contents/" + urllib.parse.quote(path))
+    if code != 200 or not d.get("content"):
+        return default, None
+    try:
+        return json.loads(base64.b64decode(d["content"]).decode("utf-8", "ignore")), d.get("sha")
+    except Exception:
+        return default, d.get("sha")
+
+
+def write_json_file(path, obj, msg, sha=None):
+    body = {"message": msg, "branch": "main",
+            "content": base64.b64encode(json.dumps(obj, ensure_ascii=False, indent=1).encode()).decode()}
+    if sha:
+        body["sha"] = sha
+    return gh(REPO, "contents/" + urllib.parse.quote(path), "PUT", body)[0]
+
+
+# ---------------- 分仓（序号 + 自动新建） ----------------
+STATE_PATH = "repos.json"
+
+
+def load_state():
+    st, sha = read_json_file(STATE_PATH, None)
+    if not st or "active" not in st:
+        st = {"active": REPO_NAME, "seq": 1, "used": 0, "limit_mb": LIMIT_MB,
+              "repos": [{"no": 1, "name": REPO_NAME, "used": 0, "note": "第 01 号仓（勿删）"}]}
+    st["limit_mb"] = LIMIT_MB
+    return st, sha
+
+
+def save_state(st, sha, msg="chore: 更新分仓状态"):
+    if not sha:
+        st2, s2 = read_json_file(STATE_PATH, None)
+        sha = s2
+    code = write_json_file(STATE_PATH, st, msg, sha)
+    return code
+
+
+def rotate(st, log):
+    """当前仓装不下了：新建下一个带序号分的仓 dytv-02、dytv-03…（名字带序号，防误删）"""
+    n = int(st.get("seq", 1)) + 1
+    name = "%s-%02d" % (REPO_NAME, n)
+    code, _ = api("https://api.github.com/repos/%s/%s" % (OWNER, name))
+    if code == 404:
+        if not PAT:
+            log.append("!! 需要建新仓 %s，但没有 DM_PAT，跳过建仓" % name)
+            raise RuntimeError("缺 DM_PAT")
+        c2, _ = api("https://api.github.com/user/repos", "POST", {
+            "name": name, "private": False, "auto_init": True,
+            "description": "第 %02d 号弹幕静态仓（自动创建，请勿删除）" % n,
+            "has_issues": False, "has_wiki": False, "has_projects": False}, tok=PAT)
+        if c2 != 201:
+            log.append("!! 建仓失败 %s HTTP %s" % (name, c2))
+            raise RuntimeError("建仓失败")
+        log.append("++ 已新建第 %02d 号仓 %s（请勿删除）" % (n, name))
+        time.sleep(8)
+    st["seq"] = n
+    st["active"] = name
+    st["used"] = 0
+    st.setdefault("repos", []).append({"no": n, "name": name, "used": 0,
+                                      "note": "第 %02d 号仓（勿删）" % n})
+    return st
+
+
+def ensure_room(st, log, need):
+    if st.get("used", 0) + need <= LIMIT_MB * 1024 * 1024:
+        return st
+    st = rotate(st, log)
+    return st
+
+
+# ---------------- 仓库读写 ----------------
+def has_ep(repo, sl, no):
+    for ext in (".xml.gz", ".xml"):
+        code, _ = gh(repo, "contents/" + urllib.parse.quote("xml/%s/%d%s" % (sl, no, ext)))
+        if code == 200:
+            return True
+    return False
+
+
+def put_gz(repo, path, raw, msg):
+    body = {"message": msg, "branch": "main", "content": base64.b64encode(raw).decode()}
+    code = gh(repo, "contents/" + urllib.parse.quote(path), "PUT", body)[0]
+    if code == 422:   # 已存在但没带 sha：补一次
+        c2, d2 = gh(repo, "contents/" + urllib.parse.quote(path))
+        if c2 == 200 and d2.get("sha"):
+            body["sha"] = d2["sha"]
+            code = gh(repo, "contents/" + urllib.parse.quote(path), "PUT", body)[0]
+    return code
+
+
+def put_file(path, content, msg):
+    body = {"message": msg, "branch": "main",
+            "content": base64.b64encode(content.encode("utf-8")).decode()}
+    code, d = gh(REPO, "contents/" + urllib.parse.quote(path))
+    if code == 200 and d.get("sha"):
+        body["sha"] = d["sha"]
+    return gh(REPO, "contents/" + urllib.parse.quote(path), "PUT", body)[0]
+
+
+# ---------------- 索引 ----------------
+def upd_index(title, real, sl, repo):
+    idx, sha = read_json_file("index.json", {})
+    if not isinstance(idx, dict):
+        idx = {}
+    val = sl if repo == REPO_NAME else "%s@%s" % (sl, repo)
+    before = dict(idx)
+    keys = [title, re.sub(r"[0-9０-９]+", "", re.split(r"[（(\[【]", real)[0]).strip()]
+    for k in keys:
+        if k and k not in idx:
+            idx[k] = val
+    if idx == before:
+        return 200
+    return write_json_file("index.json", idx, "index: " + title, sha)
+
+
+# ---------------- 抓一部剧（整部，压缩存） ----------------
+def fetch_one(title, log, sl=None):
     sl = sl or slug(title)
     hit = resolve(title)
     if not hit:
-        log.append("%s: 上游无此剧" % title); return 0
+        log.append("%s: 上游无此剧" % title)
+        return 0, False
     real, eps = hit
-    log.append("%s -> 命中 %s (%d 集)" % (title, real, len(eps)))
-    upd_index(title, real, sl)
+    nos = sorted(eps)
+    if MAX_EP > 0:
+        nos = nos[:MAX_EP]
+    st, sha = load_state()
+    st = ensure_room(st, log, len(nos) * EST_EP_BYTES)
+    repo = st["active"]
+    log.append("%s -> 命中 %s（%d 集）｜写入 %s" % (title, real, len(nos), repo))
+    upd_index(title, real, sl, repo)
     done = 0
-    for no in sorted(eps)[:MAX_EP]:
-        path = "xml/%s/%d.xml" % (sl, no)
-        if exists(path):
+    first = nos[0] if nos else 0
+    for no in nos:
+        if has_ep(repo, sl, no):
             continue
         try:
             d = get(DD + "/comment/%s?withRelated=true&chConvert=0" % eps[no])
         except Exception as e:
-            log.append("%s 第%d集 抓取失败 %s" % (title, no, e)); continue
+            log.append("%s 第%d集 抓取失败 %s" % (title, no, e))
+            continue
         xml, n = to_xml(d.get("comments") or [])
         if n == 0:
             continue
-        if done == 0 and no == sorted(eps)[0] and n < 30:
+        if no == first and n < 30:
             log.append("%s: 首集仅 %d 条，疑错配 %s，放弃本剧" % (title, n, real))
-            return 0
-        code = put_file(path, xml, "dm: %s 第%d集 %d条" % (title, no, n))
+            return 0, False
+        gz = gzip.compress(xml.encode("utf-8"), 9)
+        code = put_gz(repo, "xml/%s/%d.xml.gz" % (sl, no), gz, "dm: %s 第%d集 %d条" % (title, no, n))
         if code in (200, 201):
             done += 1
-            log.append("%s 第%d集 %d条 已提交" % (title, no, n))
+            st["used"] = int(st.get("used", 0)) + len(gz)
+            for it in st.get("repos", []):
+                if it.get("name") == repo:
+                    it["used"] = int(it.get("used", 0)) + len(gz)
+            log.append("%s 第%d集 %d条 %.0fKB 已存 %s" % (title, no, n, len(gz) / 1024.0, repo))
         else:
             log.append("%s 第%d集 提交失败 HTTP %s" % (title, no, code))
-        time.sleep(3.0)
-    return done
+        time.sleep(2.2)
+    save_state(st, sha, "dm: 分仓用量 +%d" % done)
+    return done, True
 
 
-def upd_index(title, real, sl):
-    """把「抓取用名」+「上游规范名」写进 index.json，供 spider 端匹配"""
-    code, data = gh("contents/index.json")
-    idx, sha = {}, None
-    if code == 200 and data.get("content"):
-        sha = data.get("sha")
-        try:
-            idx = json.loads(base64.b64decode(data["content"]).decode("utf-8", "ignore"))
-        except Exception:
-            idx = {}
-    keys = [title, re.sub(r"[0-9０-９]+", "", re.split(r"[（(\[【]", real)[0]).strip()]
-    before = dict(idx)
-    for k in keys:
-        if k and k not in idx:
-            idx[k] = sl
-    if idx == before:            # 内容没变就别再提交一次，免得刷 commit
-        return 200
-    body = {"message": "index: " + title, "content": base64.b64encode(
-        json.dumps(idx, ensure_ascii=False, indent=1).encode()).decode(), "branch": "main"}
-    if sha:
-        body["sha"] = sha
-    return gh("contents/index.json", "PUT", body)[0]
-
-
+# ---------------- 候选（排队，先上报先灌） ----------------
 def ntfy_candidates(log):
-    """TV 端点开详情页时把剧名发到这个频道（无需令牌），这里读最近 30 小时的"""
     out = []
     try:
         req = urllib.request.Request("https://ntfy.sh/%s/json?poll=1&since=30h" % NTFY,
@@ -273,21 +382,20 @@ def ntfy_candidates(log):
             continue
         nm = (m.get("message") or "").strip()
         if 1 < len(nm) <= 40 and nm not in out:
-            out.insert(0, nm)          # ntfy 按时间正序返回，插到最前面 = 最近播的优先灌库
+            out.append(nm)          # ntfy 本身按时间正序 → 先上报的排前面（FIFO 排队）
     if out:
-        log.append("ntfy 收到 %d 部: %s" % (len(out), ", ".join(out[:6])))
+        log.append("频道待处理 %d 部: %s" % (len(out), ", ".join(out[:6])))
     return out
 
 
 def candidates(log):
-    """候选剧：仓库 queue/ 目录下的文件名（有人搜就写一个） + watch.txt 里的清单"""
-    out = ntfy_candidates(log)
-    code, data = gh("contents/queue")
+    out = [(x, None) for x in ntfy_candidates(log)]
+    code, data = gh(REPO, "contents/queue")
     if code == 200:
         for it in data:
             nm = urllib.parse.unquote(it["name"]).replace(".json", "")
-            out.append(nm)
-    code, data = gh("contents/watch.txt")
+            out.append((nm, None))
+    code, data = gh(REPO, "contents/watch.txt")
     if code == 200 and data.get("content"):
         for line in base64.b64decode(data["content"]).decode("utf-8", "ignore").splitlines():
             line = line.strip()
@@ -297,37 +405,65 @@ def candidates(log):
                 for i, w in enumerate(parts):
                     if w == "--slug" and i + 1 < len(parts):
                         hint = parts[i + 1]
-                out.append((parts[0], hint) if hint else parts[0])
+                out.append((parts[0], hint))
     seen, res = [], []
-    for x in out:
-        nm = x[0] if isinstance(x, tuple) else x
+    for nm, hint in out:
         if nm not in seen:
             seen.append(nm)
-            res.append(x if isinstance(x, tuple) else (x, None))
+            res.append((nm, hint))
     return res
 
 
-def main(event, context):
-    log = []
-    if not TOKEN:
-        return {"ok": False, "msg": "缺 GITHUB_TOKEN"}
-    cands = candidates(log)
-    log.append("候选: %s" % ", ".join(c[0] for c in cands[:10]))
-    total = 0
-    for t, hint in cands[:MAX_DRAMA_PER_RUN]:
-        n = fetch_one(t, log) if hint is None else _fetch_one(t, log, hint)
-        total += n
-        if n > 0:      # 只有真抓到了才清队列，失败的留着下轮重试
-            gh("contents/" + urllib.parse.quote("queue/%s.json" % t), "DELETE",
-               {"message": "dm: 队列完成 " + t, "branch": "main"})
+def write_log(log):
     try:
         put_file("last_run.log", "\n".join(log[-400:]), "dm: 运行日志")
     except Exception:
         pass
-    return {"ok": True, "committed": total, "log": log}
+
+
+def redispatch(log):
+    """长跑快到期：自己拉下一个 6 小时的跑，接上不中断（GITHUB_TOKEN 不能自触发，必须 PAT）"""
+    if not PAT:
+        log.append("!! 缺 DM_PAT，无法自续跑（靠 cron 兜底）")
+        return
+    code, _ = api("https://api.github.com/repos/%s/actions/workflows/dm-sync.yml/dispatches" % REPO,
+                  "POST", {"ref": "main"}, tok=PAT)
+    log.append("续跑 dispatch HTTP %s" % code)
+
+
+def main(event, context):
+    log = ["== %s 启动 WATCH=%s ==" % (time.strftime("%Y-%m-%d %H:%M:%S"), WATCH)]
+    if not TOKEN:
+        return {"ok": False, "msg": "缺 GITHUB_TOKEN"}
+    end = time.time() + RUN_HOURS * 3600
+    seen = set()
+    total = 0
+    processed = 0
+    while True:
+        todo = [c for c in candidates(log) if c[0] not in seen]
+        if todo:
+            t, hint = todo[0]
+            seen.add(t)
+            try:
+                n, ok = fetch_one(t, log, hint)
+            except Exception as e:
+                log.append("%s 处理异常 %s" % (t, e))
+                n, ok = 0, False
+            total += n
+            processed += 1
+            if ok and n > 0:
+                gh(REPO, "contents/" + urllib.parse.quote("queue/%s.json" % t), "DELETE",
+                   {"message": "dm: 队列完成 " + t, "branch": "main"})
+            write_log(log)
+            continue
+        if not WATCH or time.time() >= end - 90:
+            redispatch(log) if WATCH else None
+            break
+        time.sleep(POLL)
+    write_log(log)
+    return {"ok": True, "committed": total, "dramas": processed, "log": log[-40:]}
 
 
 if __name__ == "__main__":
-    import sys
     r = main({}, None)
     print(json.dumps(r, ensure_ascii=False, indent=1))
