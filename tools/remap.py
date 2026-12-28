@@ -52,6 +52,20 @@ def style(m):
     return '<d p="%s">%s</d>' % (",".join(p), body)
 
 
+CAP = int(os.environ.get("DM_MAX_CMT", "12000"))
+
+
+def cap(xml):
+    """单集超上限时按时间轴均匀抽样，避免每集都是开头的弹幕"""
+    items = re.findall(r'<d p="[^"]*">[^<]*</d>', xml)
+    if len(items) <= CAP:
+        return xml
+    step = len(items) / float(CAP)
+    keep = [items[int(i * step)] for i in range(CAP)]
+    head = xml.split("<d ", 1)[0]
+    return head + "\n".join(keep) + "\n</i>\n"
+
+
 def main():
     total = changed = skipped = 0
     _, dirs = api("contents/xml")
@@ -81,7 +95,7 @@ def main():
                 skipped += 1
                 print("fetch fail", path, e)
                 continue
-            new = re.sub(r'<d p="([^"]*)">([^<]*)</d>', style, xml)
+            new = cap(re.sub(r'<d p="([^"]*)">([^<]*)</d>', style, xml))
             if len(new.encode()) < best_size * 0.9:      # 防丢数据
                 skipped += 1
                 print("guard skip", path, len(new), best_size)
