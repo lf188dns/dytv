@@ -266,7 +266,7 @@ def ntfy_candidates(log):
             continue
         nm = (m.get("message") or "").strip()
         if 1 < len(nm) <= 40 and nm not in out:
-            out.append(nm)
+            out.insert(0, nm)          # ntfy 按时间正序返回，插到最前面 = 最近播的优先灌库
     if out:
         log.append("ntfy 收到 %d 部: %s" % (len(out), ", ".join(out[:6])))
     return out
