@@ -1,7 +1,7 @@
 name: dm-sync
 on:
   schedule:
-    - cron: "17 */6 * * *"      # 看门狗：链路断了最迟 6 小时自愈（正常运行靠自续跑接力）
+    - cron: "17 */5 * * *"      # 每 5 小时派一班（每班跑 5h48m，下一班已在排队，交接零空窗）
   workflow_dispatch:
 concurrency:
   group: dm-sync-long
@@ -20,7 +20,7 @@ jobs:
           DM_PAT: ${{ secrets.DM_PAT }}
           DM_REPO: lf188dns/dytv
           DM_WATCH: "1"
-          DM_RUN_HOURS: "5.4"
+          DM_RUN_HOURS: "5.8"
           DM_POLL: "45"
           DM_MAX_EP: "0"
           DM_MAX_CMT: "12000"
