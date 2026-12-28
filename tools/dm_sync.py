@@ -190,7 +190,11 @@ def resolve(title):
 
 
 def fetch_one(title, log):
-    sl = slug(title)
+    return _fetch_one(title, log, None)
+
+
+def _fetch_one(title, log, sl=None):
+    sl = sl or slug(title)
     hit = resolve(title)
     if not hit:
         log.append("%s: 上游无此剧" % title); return 0
@@ -285,12 +289,19 @@ def candidates(log):
         for line in base64.b64decode(data["content"]).decode("utf-8", "ignore").splitlines():
             line = line.strip()
             if line and not line.startswith("#"):
-                out.append(line.split()[0])
-    seen = []
+                parts = line.split()
+                hint = None
+                for i, w in enumerate(parts):
+                    if w == "--slug" and i + 1 < len(parts):
+                        hint = parts[i + 1]
+                out.append((parts[0], hint) if hint else parts[0])
+    seen, res = [], []
     for x in out:
-        if x not in seen:
-            seen.append(x)
-    return seen
+        nm = x[0] if isinstance(x, tuple) else x
+        if nm not in seen:
+            seen.append(nm)
+            res.append(x if isinstance(x, tuple) else (x, None))
+    return res
 
 
 def main(event, context):
@@ -298,10 +309,10 @@ def main(event, context):
     if not TOKEN:
         return {"ok": False, "msg": "缺 GITHUB_TOKEN"}
     cands = candidates(log)
-    log.append("候选: %s" % ", ".join(cands[:10]))
+    log.append("候选: %s" % ", ".join(c[0] for c in cands[:10]))
     total = 0
-    for t in cands[:MAX_DRAMA_PER_RUN]:
-        n = fetch_one(t, log)
+    for t, hint in cands[:MAX_DRAMA_PER_RUN]:
+        n = fetch_one(t, log) if hint is None else _fetch_one(t, log, hint)
         total += n
         if n > 0:      # 只有真抓到了才清队列，失败的留着下轮重试
             gh("contents/" + urllib.parse.quote("queue/%s.json" % t), "DELETE",
