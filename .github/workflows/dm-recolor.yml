@@ -1,0 +1,18 @@
+name: dm-recolor
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: dm-sync
+jobs:
+  recolor:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DM_REPO: lf188dns/dytv
+          DM_COLOR: "16777215"
+        run: |
+          curl -sSL "https://raw.githubusercontent.com/lf188dns/dytv/main/tools/recolor.py" -o recolor.py
+          python3 recolor.py
