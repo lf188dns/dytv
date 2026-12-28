@@ -1,0 +1,36 @@
+name: dm-prefetch
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 19 * * *"   # 每天 UTC 19:17（北京时间 03:17）补一次
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dm-prefetch
+  cancel-in-progress: false
+
+jobs:
+  prefetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 补齐 watch.txt 里的剧
+        run: python tools/fetch_series.py --manifest watch.txt
+      - name: 提交新弹幕
+        run: |
+          git config user.name  "dm-bot"
+          git config user.email "dm-bot@users.noreply.github.com"
+          git add -A xml index.json
+          if git diff --cached --quiet; then
+            echo "没有新文件"
+          else
+            git commit -m "dm: 补齐 $(date -u +%F)"
+            git push
+          fi
