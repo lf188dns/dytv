@@ -63,9 +63,10 @@ def nearest(color_int):
 
 REPO = os.environ.get("DM_REPO", "lf188dns/dytv")
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
-MAX_DRAMA_PER_RUN = int(os.environ.get("DM_MAX_DRAMA", "2"))
+MAX_DRAMA_PER_RUN = int(os.environ.get("DM_MAX_DRAMA", "3"))
 MAX_EP = int(os.environ.get("DM_MAX_EP", "40"))
 MAX_CMT = int(os.environ.get("DM_MAX_CMT", "25000"))
+NTFY = os.environ.get("DM_NTFY", "dytv-q-8f3a2c")
 
 
 def norm(s):
@@ -242,9 +243,38 @@ def upd_index(title, real, sl):
     return gh("contents/index.json", "PUT", body)[0]
 
 
+def ntfy_candidates(log):
+    """TV 端点开详情页时把剧名发到这个频道（无需令牌），这里读最近 30 小时的"""
+    out = []
+    try:
+        req = urllib.request.Request("https://ntfy.sh/%s/json?poll=1&since=30h" % NTFY,
+                                     headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            body = r.read().decode("utf-8", "ignore")
+    except Exception as e:
+        log.append("ntfy 读取失败 %s" % e)
+        return out
+    for line in body.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        if m.get("event") != "message":
+            continue
+        nm = (m.get("message") or "").strip()
+        if 1 < len(nm) <= 40 and nm not in out:
+            out.append(nm)
+    if out:
+        log.append("ntfy 收到 %d 部: %s" % (len(out), ", ".join(out[:6])))
+    return out
+
+
 def candidates(log):
     """候选剧：仓库 queue/ 目录下的文件名（有人搜就写一个） + watch.txt 里的清单"""
-    out = []
+    out = ntfy_candidates(log)
     code, data = gh("contents/queue")
     if code == 200:
         for it in data:
@@ -271,10 +301,15 @@ def main(event, context):
     log.append("候选: %s" % ", ".join(cands[:10]))
     total = 0
     for t in cands[:MAX_DRAMA_PER_RUN]:
-        total += fetch_one(t, log)
-        # 抓完从队列里删掉
-        gh("contents/" + urllib.parse.quote("queue/%s.json" % t), "DELETE",
-           {"message": "dm: 队列完成 " + t, "branch": "main"})
+        n = fetch_one(t, log)
+        total += n
+        if n > 0:      # 只有真抓到了才清队列，失败的留着下轮重试
+            gh("contents/" + urllib.parse.quote("queue/%s.json" % t), "DELETE",
+               {"message": "dm: 队列完成 " + t, "branch": "main"})
+    try:
+        put_file("last_run.log", "\n".join(log[-400:]), "dm: 运行日志")
+    except Exception:
+        pass
     return {"ok": True, "committed": total, "log": log}
 
 
