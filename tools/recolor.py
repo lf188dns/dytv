@@ -39,13 +39,14 @@ def get(url):
 def one(m):
     p = m.group(1).split(",")
     body = m.group(2)
-    if len(p) < 3:
+    if len(p) < 4:
         return m.group(0)
     try:
         tt = float(p[0])
     except ValueError:
         tt = 0.0
-    p[2] = str(pick_color(body, tt))
+    p[2] = "32"                      # 第三位是字号（OK影视吃这个）
+    p[3] = str(pick_color(body, tt))  # 第四位才是颜色
     return '<d p="%s">%s</d>' % (",".join(p), body)
 
 
