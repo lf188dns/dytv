@@ -5,6 +5,7 @@ import base64, difflib, json, os, re, time, hashlib, urllib.parse, urllib.reques
 DD = "https://dandan.wenjian.de/wenjian/api/v2"
 UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
 SIZE = 32
+COLOR = int(os.environ.get("DM_COLOR", "16777215"))  # 统一白色，不跟上游彩色
 REPO = os.environ.get("DM_REPO", "lf188dns/dytv")
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
 MAX_DRAMA_PER_RUN = int(os.environ.get("DM_MAX_DRAMA", "2"))
@@ -79,7 +80,7 @@ def to_xml(cmts):
         txt = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         if mode not in (1, 4, 5):
             mode = 1
-        out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t, mode, SIZE, color, txt))
+        out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t, mode, SIZE, COLOR, txt))
         n += 1
     out.append("</i>")
     return "".join(out), n
