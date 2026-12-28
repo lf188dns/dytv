@@ -139,6 +139,7 @@ def fetch_one(title, log):
         log.append("%s: 上游无此剧" % title); return 0
     real, eps = hit
     log.append("%s -> 命中 %s (%d 集)" % (title, real, len(eps)))
+    upd_index(title, real, sl)
     done = 0
     for no in sorted(eps)[:MAX_EP]:
         path = "xml/%s/%d.xml" % (sl, no)
@@ -162,6 +163,27 @@ def fetch_one(title, log):
             log.append("%s 第%d集 提交失败 HTTP %s" % (title, no, code))
         time.sleep(3.0)
     return done
+
+
+def upd_index(title, real, sl):
+    """把「抓取用名」+「上游规范名」写进 index.json，供 spider 端匹配"""
+    code, data = gh("contents/index.json")
+    idx, sha = {}, None
+    if code == 200 and data.get("content"):
+        sha = data.get("sha")
+        try:
+            idx = json.loads(base64.b64decode(data["content"]).decode("utf-8", "ignore"))
+        except Exception:
+            idx = {}
+    keys = [title, re.sub(r"[0-9０-９]+", "", re.split(r"[（(\[【]", real)[0]).strip()]
+    for k in keys:
+        if k and k not in idx:
+            idx[k] = sl
+    body = {"message": "index: " + title, "content": base64.b64encode(
+        json.dumps(idx, ensure_ascii=False, indent=1).encode()).decode(), "branch": "main"}
+    if sha:
+        body["sha"] = sha
+    return gh("contents/index.json", "PUT", body)[0]
 
 
 def candidates(log):
