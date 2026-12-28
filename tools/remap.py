@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""按电影天堂调色盘重刷历史弹幕：从该文件的初始提交取回原始颜色，映射到最近色"""
-import base64, json, os, re, urllib.parse, urllib.request, urllib.error
-exec(open(os.path.join(os.path.dirname(__file__), "palette.py")).read())
+"""按电影天堂调色盘重刷全部弹幕：取该文件历史最大版本(防误覆盖成早期试跑文件)，字号固定32，颜色按 pick()"""
+import base64, json, os, re, urllib.error, urllib.parse, urllib.request
+
+exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "palette.py")).read())
 
 REPO = os.environ.get("DM_REPO", "lf188dns/dytv")
 TOKEN = os.environ["GITHUB_TOKEN"]
@@ -22,57 +23,81 @@ def api(path, method="GET", data=None):
         return e.code, {"_body": e.read().decode()[:150]}
 
 
-def get(url):
+def fetch(url, raw=False):
     req = urllib.request.Request(url, headers={"User-Agent": "dm", "Accept-Encoding": "identity"})
-    with urllib.request.urlopen(req, timeout=90) as r:
-        return r.read().decode("utf-8", "ignore")
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return (r.read() if raw else r.read().decode("utf-8", "ignore"))
 
 
-def one(m):
+def size_of(url):
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "dm"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return int(r.headers.get("Content-Length") or 0)
+    except Exception:
+        return 0
+
+
+def style(m):
     p = m.group(1).split(",")
     body = m.group(2)
-    if len(p) < 4:
+    if len(p) < 5:
         return m.group(0)
     try:
-        orig = int(p[3])
+        t = float(p[0])
     except ValueError:
-        orig = 16777215
-    if orig < 0:                      # 已带 alpha 的按 RGB 取出
-        orig &= 0xFFFFFF
+        t = 0.0
     p[2] = "32"
-    p[3] = str(nearest(orig))
+    p[3] = str(pick(body, t))
     return '<d p="%s">%s</d>' % (",".join(p), body)
 
 
 def main():
-    total = changed = 0
+    total = changed = skipped = 0
     _, dirs = api("contents/xml")
-    for d in dirs:
+    for d in sorted(dirs, key=lambda x: x["name"]):
         _, files = api("contents/xml/" + urllib.parse.quote(d["name"]))
         for f in files:
             path = f["path"]
-            total += 1
             q = urllib.parse.quote(path)
+            total += 1
             code, commits = api("commits?path=%s&per_page=100" % q)
             if code != 200 or not commits:
-                print("no history", path); continue
-            base = commits[-1]["sha"]          # 最早一次提交 = 原始彩色版本
+                skipped += 1
+                print("no history", path)
+                continue
+            # 历史里体积最大的那一版 = 真正的全量数据，避免把早期试跑的小文件写回去
+            best, best_size = None, -1
+            for c in commits:
+                s = size_of(RAW + c["sha"] + "/" + q)
+                if s > best_size:
+                    best, best_size = c, s
+            if not best:
+                skipped += 1
+                continue
             try:
-                xml = get(RAW + base + "/" + q)
+                xml = fetch(RAW + best["sha"] + "/" + q)
             except Exception as e:
-                print("fetch fail", path, e); continue
-            new = re.sub(r'<d p="([^"]*)">([^<]*)</d>', one, xml)
+                skipped += 1
+                print("fetch fail", path, e)
+                continue
+            new = re.sub(r'<d p="([^"]*)">([^<]*)</d>', style, xml)
+            if len(new.encode()) < best_size * 0.9:      # 防丢数据
+                skipped += 1
+                print("guard skip", path, len(new), best_size)
+                continue
             if new == xml:
                 continue
             code, _ = api("contents/" + q, "PUT", {
-                "message": "style: 按电影天堂调色盘重刷 %s" % f["name"],
+                "message": "style: 电影天堂调色盘 %s" % f["name"],
                 "content": base64.b64encode(new.encode("utf-8")).decode(),
                 "sha": f["sha"], "branch": "main"})
             if code in (200, 201):
                 changed += 1
             else:
+                skipped += 1
                 print("put fail", path, code)
-    print(json.dumps({"files": total, "changed": changed}, ensure_ascii=False))
+    print(json.dumps({"files": total, "changed": changed, "skipped": skipped}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
