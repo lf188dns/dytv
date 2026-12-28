@@ -69,7 +69,11 @@ def slug(name):
     return hashlib.md5(norm(name).encode("utf-8")).hexdigest()[:10]
 
 
-def get(url, timeout=25, tries=4):
+class RateLimited(Exception):
+    pass
+
+
+def get(url, timeout=25, tries=2):
     last = None
     for i in range(tries):
         try:
@@ -78,7 +82,10 @@ def get(url, timeout=25, tries=4):
                 return json.loads(r.read().decode("utf-8", "ignore"))
         except urllib.error.HTTPError as e:
             last = e
-            time.sleep(20 * (i + 1) if e.code == 429 else 2)
+            if e.code == 429:
+                time.sleep(2)
+                raise RateLimited("429 限流")
+            time.sleep(2)
         except Exception as e:
             last = e; time.sleep(1)
     raise last
@@ -617,24 +624,38 @@ def main(event, context):
     end = time.time() + RUN_HOURS * 3600
     seen = set()
     refreshed = 0
+    defer = {}          # 剧名 -> 解禁时间（源限流时先挂起，去干别的）
     total = 0
     processed = 0
     while True:
-        todo = [c for c in candidates(log) if c[0] not in seen]
+        now = time.time()
+        todo = [c for c in candidates(log)
+                if c[0] not in seen and defer.get(c[0], 0) <= now]
         if todo:
             t, hint, tyear, tep = todo[0]
-            seen.add(t)
             try:
                 n, ok = fetch_one(t, log, hint, tyear, tep)
+            except RateLimited:
+                defer[t] = time.time() + 150
+                log.append("%s 源限流：已存部分保留，挂起 2.5 分钟先去灌别的剧" % t)
+                write_log(log)
+                continue
             except Exception as e:
                 log.append("%s 处理异常 %s" % (t, e))
                 n, ok = 0, False
+            seen.add(t)
             total += n
             processed += 1
             if ok and n > 0:
                 gh(REPO, "contents/" + urllib.parse.quote("queue/%s.json" % t), "DELETE",
                    {"message": "dm: 队列完成 " + t, "branch": "main"})
             write_log(log)
+            continue
+        if WATCH and defer and all(defer.get(c[0], 0) > time.time()
+                                   for c in candidates(log) if c[0] not in seen):
+            log.append("暂时没有可做的剧（都在限流挂起），歇 60 秒再看")
+            write_log(log)
+            time.sleep(60)
             continue
         if WATCH and refreshed < REFRESH_MAX and time.time() < end - 300:
             t = pick_refresh(log)
