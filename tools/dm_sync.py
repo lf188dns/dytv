@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """腾讯云 SCF：抓弹幕 → 生成 XML → 提交进 GitHub 静态池仓库"""
-import base64, json, os, re, time, hashlib, urllib.parse, urllib.request, urllib.error
+import base64, difflib, json, os, re, time, hashlib, urllib.parse, urllib.request, urllib.error
 
 DD = "https://dandan.wenjian.de/wenjian/api/v2"
 UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
@@ -85,20 +85,36 @@ def to_xml(cmts):
     return "".join(out), n
 
 
+def clean(t):
+    t = re.split(r"[（(\[【]", t or "")[0]
+    t = re.sub(r"from.*$", "", t)
+    return norm(t)
+
+
 def resolve(title):
     res = get(DD + "/search/anime?keyword=" + urllib.parse.quote(title))
     animes = res.get("animes") or []
     if not animes:
         return None
-    want = norm(title); best = None
+    want = norm(title)
+    best = None
     for a in animes:
-        n = norm(a.get("animeTitle")); sc = 0
-        if n == want: sc = 3
-        elif want and want in n: sc = 2
-        elif n and n in want: sc = 1
-        if sc and (best is None or sc > best[0]):
-            best = (sc, a)
-    if not best:
+        n = clean(a.get("animeTitle"))
+        if not n:
+            continue
+        # 相似度 + 前缀加成，明确排斥“特别版/剧场版”这类衍生（除非剧名自带）
+        score = difflib.SequenceMatcher(None, want, n).ratio()
+        if n.startswith(want) or want.startswith(n):
+            score += 0.15
+        for bad in ("特别版", "剧场版", "花絮", "预告"):
+            if bad in n and bad not in want:
+                score -= 0.4
+        # 季数要一致：剧名没写“第X季”就不要选带“第X季”的
+        if ("季" in n) and ("季" not in want):
+            score -= 0.25
+        if best is None or score > best[0]:
+            best = (score, a)
+    if best is None or best[0] < 0.45:
         return None
     a = best[1]
     raw = get(DD + "/bangumi/%s" % a["animeId"])
@@ -111,14 +127,18 @@ def resolve(title):
             continue
         if no > 0:
             eps[no] = e.get("episodeId")
-    return eps or None
+    if not eps:
+        return None
+    return a["animeTitle"], eps
 
 
 def fetch_one(title, log):
     sl = slug(title)
-    eps = resolve(title)
-    if not eps:
+    hit = resolve(title)
+    if not hit:
         log.append("%s: 上游无此剧" % title); return 0
+    real, eps = hit
+    log.append("%s -> 命中 %s (%d 集)" % (title, real, len(eps)))
     done = 0
     for no in sorted(eps)[:MAX_EP]:
         path = "xml/%s/%d.xml" % (sl, no)
@@ -131,6 +151,9 @@ def fetch_one(title, log):
         xml, n = to_xml(d.get("comments") or [])
         if n == 0:
             continue
+        if done == 0 and no == sorted(eps)[0] and n < 30:
+            log.append("%s: 首集仅 %d 条，疑错配 %s，放弃本剧" % (title, n, real))
+            return 0
         code = put_file(path, xml, "dm: %s 第%d集 %d条" % (title, no, n))
         if code in (200, 201):
             done += 1
@@ -162,7 +185,7 @@ def candidates(log):
     return seen
 
 
-def main():
+def main(event, context):
     log = []
     if not TOKEN:
         return {"ok": False, "msg": "缺 GITHUB_TOKEN"}
@@ -178,5 +201,6 @@ def main():
 
 
 if __name__ == "__main__":
-    r = main()
+    import sys
+    r = main({}, None)
     print(json.dumps(r, ensure_ascii=False, indent=1))
