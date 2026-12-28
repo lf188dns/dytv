@@ -16,7 +16,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DM_REPO: lf188dns/dytv
-          DM_MAX_DRAMA: "2"
+          DM_MAX_DRAMA: "4"
           DM_MAX_EP: "60"
           DM_MAX_CMT: "12000"
         run: |
