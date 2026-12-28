@@ -171,7 +171,7 @@ WATCH = os.environ.get("DM_WATCH", "0") == "1"          # 1 = 常驻守望（有
 RUN_HOURS = float(os.environ.get("DM_RUN_HOURS", "5.4"))
 POLL = int(os.environ.get("DM_POLL", "45"))            # 空闲时轮询频道的间隔（秒）
 NTFY = os.environ.get("DM_NTFY", "dytv-q-8f3a2c")
-EST_EP_BYTES = 260 * 1024                              # 压缩后每集约 0.2MB，留点余量
+EST_EP_BYTES = 780 * 1024                              # 裸 xml 每集约 0.76MB，留点余量
 
 
 def api(url, method="GET", data=None, tok=None):
@@ -318,9 +318,9 @@ def upd_index(title, real, sl, repo):
 
 # ---------------- 抓一部剧（整部，压缩存） ----------------
 def drama_uses_gz(repo, sl):
-    """这部剧已有裸 .xml 就继续写 .xml（客户端直取，v27 老路），否则才写 .gz"""
-    code, _ = gh(full(repo), "contents/" + urllib.parse.quote("xml/%s/1.xml" % sl))
-    return code != 200
+    """实测结论：.gz 在 OK影视 端读不出来（2026-12-28 手机端空枪实测无弹幕）。
+    因此一律存裸 .xml，播放器直连读取；压缩版只作历史遗留，不再新写。"""
+    return False
 
 
 def fetch_one(title, log, sl=None):
