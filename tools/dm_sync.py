@@ -190,8 +190,13 @@ def api(url, method="GET", data=None, tok=None):
         return 0, {}
 
 
+def full(repo):
+    """仓库名补全成 owner/repo（state 里存的是 dytv / dytv-02 这种短名）"""
+    return repo if "/" in (repo or "") else "%s/%s" % (OWNER, repo)
+
+
 def gh(repo, path, method="GET", data=None):
-    return api("https://api.github.com/repos/%s/%s" % (repo, path.lstrip("/")), method, data)
+    return api("https://api.github.com/repos/%s/%s" % (full(repo), path.lstrip("/")), method, data)
 
 
 def read_json_file(path, default=None):
@@ -269,7 +274,7 @@ def ensure_room(st, log, need):
 # ---------------- 仓库读写 ----------------
 def has_ep(repo, sl, no):
     for ext in (".xml.gz", ".xml"):
-        code, _ = gh(repo, "contents/" + urllib.parse.quote("xml/%s/%d%s" % (sl, no, ext)))
+        code, _ = gh(full(repo), "contents/" + urllib.parse.quote("xml/%s/%d%s" % (sl, no, ext)))
         if code == 200:
             return True
     return False
@@ -277,12 +282,12 @@ def has_ep(repo, sl, no):
 
 def put_gz(repo, path, raw, msg):
     body = {"message": msg, "branch": "main", "content": base64.b64encode(raw).decode()}
-    code = gh(repo, "contents/" + urllib.parse.quote(path), "PUT", body)[0]
+    code = gh(full(repo), "contents/" + urllib.parse.quote(path), "PUT", body)[0]
     if code == 422:   # 已存在但没带 sha：补一次
-        c2, d2 = gh(repo, "contents/" + urllib.parse.quote(path))
+        c2, d2 = gh(full(repo), "contents/" + urllib.parse.quote(path))
         if c2 == 200 and d2.get("sha"):
             body["sha"] = d2["sha"]
-            code = gh(repo, "contents/" + urllib.parse.quote(path), "PUT", body)[0]
+            code = gh(full(repo), "contents/" + urllib.parse.quote(path), "PUT", body)[0]
     return code
 
 
@@ -314,7 +319,7 @@ def upd_index(title, real, sl, repo):
 # ---------------- 抓一部剧（整部，压缩存） ----------------
 def drama_uses_gz(repo, sl):
     """这部剧已有裸 .xml 就继续写 .xml（客户端直取，v27 老路），否则才写 .gz"""
-    code, _ = gh(repo, "contents/" + urllib.parse.quote("xml/%s/1.xml" % sl))
+    code, _ = gh(full(repo), "contents/" + urllib.parse.quote("xml/%s/1.xml" % sl))
     return code != 200
 
 
