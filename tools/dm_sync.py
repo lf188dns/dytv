@@ -632,7 +632,10 @@ def fetch_one(title, log, sl=None, year="", eps=0):
         try:
             d = get(DD + "/comment/%s?withRelated=true&chConvert=0" % eps[no])
         except RateLimited as e:
-            log.append("%s 第%d集 %s，中止本剧转去干别的" % (title, no, e))
+            log.append("%s 第%d集 %s，转优酷直连" % (title, no, e))
+            _yk, _ = fetch_one_youku(title, log, sl=sl, year=year)
+            if _yk:
+                return _yk, True
             raise
         except Exception as e:
             log.append("%s 第%d集 抓取失败 %s" % (title, no, e))
