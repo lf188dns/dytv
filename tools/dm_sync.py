@@ -1234,7 +1234,12 @@ def candidates(log):
     if CAND_CACHE and time.time() - CAND_AT < 60:
         return CAND_CACHE          # 60 秒内复用，别每轮都去打频道和仓库
     out = []
-    # 批量名单优先（热播 → 电视剧 → 电影）：频道上报容易被灌垃圾条目，放前面会把源站配额吃光
+    # 上报插最前（每轮最多 3 条）：批量名单动辄上千行，排在后头上报的剧要等好几天才轮到
+    try:
+        out += [(x[0], None, x[1], x[2]) for x in ntfy_candidates(log)][:3]
+    except Exception:
+        pass
+    # 批量名单（热播 → 电视剧 → 电影）
     code, data = gh(REPO, "contents/watch.txt")
     if code == 200 and data.get("content"):
         for line in base64.b64decode(data["content"]).decode("utf-8", "ignore").splitlines():
@@ -1251,8 +1256,7 @@ def candidates(log):
         for it in data:
             nm = urllib.parse.unquote(it["name"]).replace(".json", "")
             out.append((nm, None, "", ""))
-    # 频道上报最后，每轮最多 3 条
-    out += [(x[0], None, x[1], x[2]) for x in ntfy_candidates(log)][:3]
+    # （上报已在最前面处理，这里不再重复）
     seen, res = [], []
     for nm, hint, yr, ep in out:
         if nm not in seen:
