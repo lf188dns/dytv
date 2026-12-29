@@ -596,11 +596,103 @@ def fetch_one_youku(title, log, sl=None, year=""):
     return done, (done > 0)
 
 
+
+# ---------------- 芒果TV直连兜底 ----------------
+def fetch_one_mango(title, log, sl=None, year=""):
+    """芒果TV直连：aphone搜索 -> showlist分集 -> getctlbarrage取CDN -> 按分钟片拉。
+    实测 2026-12-30：宝珠第1集 5346 条，约 17 秒/集。"""
+    try:
+        import sys as _sys
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in _sys.path:
+            _sys.path.insert(0, _d)
+        import mg_fetch as MG
+    except Exception as e:
+        log.append("%s: 芒果模块不可用 %s" % (title, e))
+        return 0, False
+    try:
+        cands = MG.search(title)
+    except Exception as e:
+        log.append("%s: 芒果搜索失败 %s" % (title, e))
+        return 0, False
+    y4 = str(year or "")[:4]
+    best = MG.pick(title, cands, int(y4) if y4.isdigit() else None)
+    if not best:
+        log.append("%s: 芒果也无此剧" % title)
+        return 0, False
+    eps = MG.episodes(best["cid"])
+    if not eps:
+        log.append("%s: 芒果分集为空" % title)
+        return 0, False
+    if MAX_EP > 0:
+        eps = eps[:MAX_EP]
+    log.append("%s: 芒果命中 %s（%d 集）" % (title, best["title"], len(eps)))
+    st, sha = load_state()
+    st = ensure_room(st, log, len(eps) * EST_EP_BYTES)
+    repo = st["active"]
+    if not sl:
+        sl = slug(title)
+    have = list_dir(repo, sl)
+    done = 0
+    zero_run = 0
+    for stage, vid in eps:
+        if have.get(stage):
+            continue
+        try:
+            rows = MG.danmu_one(best["cid"], vid)
+        except Exception as e:
+            log.append("%s 芒果第%d集失败 %s" % (title, stage, e))
+            continue
+        if not rows:
+            zero_run += 1
+            if done == 0 and zero_run >= 3:
+                log.append("%s: 芒果连续 %d 集无弹幕，放弃" % (title, zero_run))
+                break
+            continue
+        zero_run = 0
+        cmts = [{"p": "%.2f,1,16777215" % t, "m": c} for t, c, u in rows]
+        xml, n = to_xml(cmts)
+        if n == 0:
+            continue
+        raw = xml.encode("utf-8")
+        code = put_gz(repo, "xml/%s/%d.xml" % (sl, stage), raw, "dm(mg): %s 第%d集 %d条" % (title, stage, n))
+        if code in (200, 201):
+            done += 1
+            st["used"] = int(st.get("used", 0)) + len(raw)
+            for it in st.get("repos", []):
+                if it.get("name") == repo:
+                    it["used"] = int(it.get("used", 0)) + len(raw)
+            log.append("%s 芒果第%d集 %d条 %.0fKB 已存 %s" % (title, stage, n, len(raw) / 1024.0, repo))
+        else:
+            log.append("%s 芒果第%d集 提交失败 HTTP %s" % (title, stage, code))
+        time.sleep(0.3)
+    if done > 0 and has_ep(repo, sl, eps[0][0]):
+        upd_index(title, best["title"], sl, repo, year)
+    save_state(st, sha, "dm: 芒果补 %d 集" % done)
+    if done > 0:
+        try:
+            meta, msha = load_meta()
+            meta[(title + "#" + y4) if y4 else title] = {"slug": sl, "repo": repo, "ts": time.time(), "year": y4}
+            save_meta(meta, msha, "meta: 已收录(芒果) " + title)
+        except Exception:
+            pass
+    return done, (done > 0)
+
+
+def fetch_one_direct(title, log, sl=None, year=""):
+    """按优先级逐个直连源试：优酷 -> 芒果。"""
+    for fn in (fetch_one_youku, fetch_one_mango):
+        n, ok = fn(title, log, sl=sl, year=year)
+        if n:
+            return n, True
+    return 0, False
+
+
 def fetch_one(title, log, sl=None, year="", eps=0):
     hit = resolve(title, year, eps, probe=eps, log=log)
     if not hit:
-        log.append("%s: 弹弹play 无此剧，转优酷直连" % title)
-        return fetch_one_youku(title, log, sl=sl, year=year)
+        log.append("%s: 弹弹play 无此剧，转直连源" % title)
+        return fetch_one_direct(title, log, sl=sl, year=year)
     real, eps = hit
     nos = sorted(eps)
     if MAX_EP > 0:
@@ -632,10 +724,10 @@ def fetch_one(title, log, sl=None, year="", eps=0):
         try:
             d = get(DD + "/comment/%s?withRelated=true&chConvert=0" % eps[no])
         except RateLimited as e:
-            log.append("%s 第%d集 %s，转优酷直连" % (title, no, e))
-            _yk, _ = fetch_one_youku(title, log, sl=sl, year=year)
-            if _yk:
-                return _yk, True
+            log.append("%s 第%d集 %s，转直连源" % (title, no, e))
+            _dv, _ = fetch_one_direct(title, log, sl=sl, year=year)
+            if _dv:
+                return _dv, True
             raise
         except Exception as e:
             log.append("%s 第%d集 抓取失败 %s" % (title, no, e))
@@ -682,9 +774,9 @@ def fetch_one(title, log, sl=None, year="", eps=0):
         except Exception:
             pass
     if done == 0:
-        yk_done, _ = fetch_one_youku(title, log, sl=sl, year=year)
-        if yk_done:
-            return yk_done, True
+        _dv, _ = fetch_one_direct(title, log, sl=sl, year=year)
+        if _dv:
+            return _dv, True
     return done, True
 
 
