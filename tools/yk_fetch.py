@@ -4,7 +4,10 @@ import urllib.request, http.cookiejar, json, time, hashlib, base64, random, urll
 
 SALT = "MkmC9SoIw6xCkSKHhJ7b5D2r51kBiREr"
 APPKEY = "24679788"
-UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
+# 伪装成华为视频（优酷 openapi 的 client_id/package 就是华为视频那一套，头也跟着走）
+UA = ("Mozilla/5.0 (Linux; Android 12; 23127PN0CC Build/SP1A.210812.016) "
+      "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.6099.144 "
+      "Mobile Safari/537.36 HWVPlayer/11.1.0.4")
 
 _cj = http.cookiejar.CookieJar()
 _op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(_cj))
