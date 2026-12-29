@@ -1,6 +1,6 @@
 {
- "active": "dytv-02",
- "seq": 2,
+ "active": "dytv",
+ "seq": 1,
  "used": 0,
  "limit_mb": 700,
  "repos": [
