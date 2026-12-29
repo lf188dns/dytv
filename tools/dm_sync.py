@@ -671,7 +671,7 @@ def fetch_one_mango(title, log, sl=None, year=""):
         if n == 0:
             continue
         raw = xml.encode("utf-8")
-        code = put_gz(repo, "xml/%s/%d.xml" % (sl, stage), raw, "dm(mg): %s 第%d集 %d条" % (title, stage, n))
+        code = put_gz(repo, "xml/%s/%d.xml" % (sl, stage), raw, "dm(iq): %s 第%d集 %d条" % (title, stage, n))
         if code in (200, 201):
             done += 1
             st["used"] = int(st.get("used", 0)) + len(raw)
@@ -695,9 +695,177 @@ def fetch_one_mango(title, log, sl=None, year=""):
     return done, (done > 0)
 
 
+def fetch_one_tencent(title, log, sl=None, year=""):
+    """腾讯视频直连：搜索只留 playSites 含 qq 的自有版权（sdp 开头是聚合跳转页，没分集）。
+    barrage/base 给分片索引，逐片 GET；实测 2026-12-30 繁花第1集 52063 条，约 58 秒/集。"""
+    try:
+        import sys as _sys
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in _sys.path:
+            _sys.path.insert(0, _d)
+        import tx_fetch as TX
+    except Exception as e:
+        log.append("%s: 腾讯模块不可用 %s" % (title, e))
+        return 0, False
+    try:
+        cands = TX.search(title)
+    except Exception as e:
+        log.append("%s: 腾讯搜索失败 %s" % (title, e))
+        return 0, False
+    y4 = str(year or "")[:4]
+    best = TX.pick(title, cands, int(y4) if y4.isdigit() else None)
+    if not best:
+        log.append("%s: 腾讯也无此剧" % title)
+        return 0, False
+    eps = TX.episodes(best["cid"])
+    if not eps:
+        log.append("%s: 腾讯分集为空" % title)
+        return 0, False
+    if MAX_EP > 0:
+        eps = eps[:MAX_EP]
+    log.append("%s: 腾讯命中 %s（%d 集）" % (title, best["title"], len(eps)))
+    st, sha = load_state()
+    st = ensure_room(st, log, len(eps) * EST_EP_BYTES)
+    repo = st["active"]
+    if not sl:
+        sl = slug(title)
+    have = list_dir(repo, sl)
+    done = 0
+    zero_run = 0
+    for stage, vid in eps:
+        if have.get(stage):
+            continue
+        try:
+            rows = TX.danmu_one(vid)
+        except Exception as e:
+            log.append("%s 腾讯第%d集失败 %s" % (title, stage, e))
+            continue
+        if not rows:
+            zero_run += 1
+            if done == 0 and zero_run >= 3:
+                log.append("%s: 腾讯连续 %d 集无弹幕，放弃本剧" % (title, zero_run))
+                break
+            continue
+        zero_run = 0
+        cmts = [{"p": "%.2f,1,16777215" % t, "m": c} for t, c, u in rows]
+        xml, n = to_xml(cmts)
+        if n == 0:
+            continue
+        raw = xml.encode("utf-8")
+        code = put_gz(repo, "xml/%s/%d.xml" % (sl, stage), raw, "dm(tx): %s 第%d集 %d条" % (title, stage, n))
+        if code in (200, 201):
+            done += 1
+            st["used"] = int(st.get("used", 0)) + len(raw)
+            for it in st.get("repos", []):
+                if it.get("name") == repo:
+                    it["used"] = int(it.get("used", 0)) + len(raw)
+            log.append("%s 腾讯第%d集 %d条 %.0fKB 已存 %s" % (title, stage, n, len(raw) / 1024.0, repo))
+        else:
+            log.append("%s 腾讯第%d集 提交失败 HTTP %s" % (title, stage, code))
+        time.sleep(0.4)
+    if done > 0 and has_ep(repo, sl, eps[0][0]):
+        upd_index(title, best["title"], sl, repo, year)
+    save_state(st, sha, "dm: 腾讯补 %d 集" % done)
+    if done > 0:
+        try:
+            meta, msha = load_meta()
+            meta[(title + "#" + y4) if y4 else title] = {"slug": sl, "repo": repo, "ts": time.time(), "year": y4}
+            save_meta(meta, msha, "meta: 已收录(腾讯) " + title)
+        except Exception:
+            pass
+    return done, (done > 0)
+
+
+def fetch_one_iqiyi(title, log, sl=None, year=""):
+    """爱奇艺直连：mesh搜linkId -> decode拿tvid -> baseinfo拿albumId -> avlistinfo分集 -> cmts分片(zlib)。
+    实测 2026-12-30：莲花楼第1集 14007 条 8.8s、狂飙第1集 6410 条 5.1s。"""
+    try:
+        import sys as _sys
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in _sys.path:
+            _sys.path.insert(0, _d)
+        import iq_fetch as IQ
+    except Exception as e:
+        log.append("%s: 爱奇艺模块不可用 %s" % (title, e))
+        return 0, False
+    try:
+        cands = IQ.search(title)
+    except Exception as e:
+        log.append("%s: 爱奇艺搜索失败 %s" % (title, e))
+        return 0, False
+    y4 = str(year or "")[:4]
+    best = IQ.pick(title, cands, int(y4) if y4.isdigit() else None)
+    if not best:
+        log.append("%s: 爱奇艺也无此剧" % title)
+        return 0, False
+    try:
+        _tvid = IQ.decode(best["linkId"])
+        _aid, _dur, _cat = IQ.album_of(_tvid)
+    except Exception as e:
+        log.append("%s: 爱奇艺取专辑失败 %s" % (title, e))
+        return 0, False
+    eps = IQ.episodes(_aid)
+    if not eps:
+        log.append("%s: 爱奇艺分集为空" % title)
+        return 0, False
+    if MAX_EP > 0:
+        eps = eps[:MAX_EP]
+    log.append("%s: 爱奇艺命中 %s（%d 集）" % (title, best["title"], len(eps)))
+    st, sha = load_state()
+    st = ensure_room(st, log, len(eps) * EST_EP_BYTES)
+    repo = st["active"]
+    if not sl:
+        sl = slug(title)
+    have = list_dir(repo, sl)
+    done = 0
+    zero_run = 0
+    for stage, vid in eps:
+        if have.get(stage):
+            continue
+        try:
+            rows = IQ.danmu_one(vid, _aid, _cat)
+        except Exception as e:
+            log.append("%s 爱奇艺第%d集失败 %s" % (title, stage, e))
+            continue
+        if not rows:
+            zero_run += 1
+            if done == 0 and zero_run >= 3:
+                log.append("%s: 爱奇艺连续 %d 集无弹幕，放弃" % (title, zero_run))
+                break
+            continue
+        zero_run = 0
+        cmts = [{"p": "%.2f,1,16777215" % t, "m": c} for t, c, u in rows]
+        xml, n = to_xml(cmts)
+        if n == 0:
+            continue
+        raw = xml.encode("utf-8")
+        code = put_gz(repo, "xml/%s/%d.xml" % (sl, stage), raw, "dm(iq): %s 第%d集 %d条" % (title, stage, n))
+        if code in (200, 201):
+            done += 1
+            st["used"] = int(st.get("used", 0)) + len(raw)
+            for it in st.get("repos", []):
+                if it.get("name") == repo:
+                    it["used"] = int(it.get("used", 0)) + len(raw)
+            log.append("%s 爱奇艺第%d集 %d条 %.0fKB 已存 %s" % (title, stage, n, len(raw) / 1024.0, repo))
+        else:
+            log.append("%s 爱奇艺第%d集 提交失败 HTTP %s" % (title, stage, code))
+        time.sleep(0.3)
+    if done > 0 and has_ep(repo, sl, eps[0][0]):
+        upd_index(title, best["title"], sl, repo, year)
+    save_state(st, sha, "dm: 爱奇艺补 %d 集" % done)
+    if done > 0:
+        try:
+            meta, msha = load_meta()
+            meta[(title + "#" + y4) if y4 else title] = {"slug": sl, "repo": repo, "ts": time.time(), "year": y4}
+            save_meta(meta, msha, "meta: 已收录(爱奇艺) " + title)
+        except Exception:
+            pass
+    return done, (done > 0)
+
+
 def fetch_one_direct(title, log, sl=None, year=""):
-    """按优先级逐个直连源试：优酷 -> 芒果。"""
-    for fn in (fetch_one_youku, fetch_one_mango):
+    """四平台直连，按优先级逐个试：优酷 -> 腾讯 -> 芒果 -> 爱奇艺。"""
+    for fn in (fetch_one_youku, fetch_one_tencent, fetch_one_mango, fetch_one_iqiyi):
         n, ok = fn(title, log, sl=sl, year=year)
         if n:
             return n, True
