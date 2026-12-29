@@ -64,22 +64,58 @@ def search(kw):
                     "eps": cd.get("episodeTotal")})
     return out
 
-def pick(kw, cands, year=None):
-    """挑最佳：先精确同名，再包含，优先电视剧/年份"""
+_BADWORD = re.compile(r"原型|花絮|预告|片段|纯享|解说|盘点|合集|速看|混剪|幕后|特辑|彩蛋|名场面|影评|彩排|见面会|发布会|探班|高光|精彩|reaction")
+
+
+def _norm(x):
+    return re.sub(r"[\s·:：\-—_第季集部()（）【】\[\]0-9]", "", x or "")
+
+
+def rank(kw, cands, year=None):
+    """按匹配度从高到低排，分数高的先试。评分看：全等 > 前后缀 > 包含，再扣长度差、年份、类型、花絮黑名单。
+       低于 4 分直接丢掉——宁可不认，也不要拿「F1：狂飙飞车」去顶《狂飙》。"""
     if not cands:
-        return None
-    k = re.sub(r"[\s·:：\-—_第季集部()（）0-9]", "", kw)
-    best, score = None, -1
+        return []
+    k = _norm(kw)
+    out = []
     for c in cands:
-        t = re.sub(r"[\s·:：\-—_第季集部()（）0-9]", "", c["title"] or "")
-        s = 0
-        if t == k: s += 10
-        elif k and (k in t or t in k): s += 5
-        if year and c.get("year") == year: s += 4
-        if "电视剧" in (c.get("type") or ""): s += 2
-        if "预告" in (c["title"] or "") or "片段" in (c["title"] or ""): s -= 6
-        if s > score: best, score = c, s
-    return best if score > 0 else cands[0]
+        title = c.get("title") or ""
+        t = _norm(title)
+        s = 0.0
+        if t == k:
+            s += 20
+        elif k and (t.startswith(k) or t.endswith(k)):
+            s += 10
+        elif k and k in t:
+            s += 7
+        elif k and t in k:
+            s += 3
+        else:
+            s -= 10
+        s -= min(abs(len(t) - len(k)) * 1.2, 6)
+        if year:
+            cy = c.get("year")
+            if cy == year:
+                s += 4
+            elif cy:
+                s -= 3
+        ty = c.get("type") or ""
+        if "电视剧" in ty or "动漫" in ty or "网剧" in ty or "短剧" in ty:
+            s += 2
+        elif "综艺" in ty or "纪录片" in ty:
+            s -= 5
+        elif "电影" in ty:
+            s -= 3
+        if _BADWORD.search(title):
+            s -= 12
+        out.append((s, c))
+    out.sort(key=lambda x: -x[0])
+    return [c for s, c in out if s >= 4]
+
+
+def pick(kw, cands, year=None):
+    r = rank(kw, cands, year)
+    return r[0] if r else None
 
 # ---------- 2 分集 ----------
 def episodes(show_id, maxpage=6):
