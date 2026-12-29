@@ -234,7 +234,7 @@ REPO = os.environ.get("DM_REPO", "lf188dns/dytv")      # 01 号仓（索引、�
 OWNER = REPO.split("/")[0]
 REPO_NAME = REPO.split("/")[1]
 TOKEN = os.environ.get("GITHUB_TOKEN", "")             # Actions 自带，读写本仓够用
-PAT = os.environ.get("DM_PAT", "")                     # 读写分仓 / 建新仓 / 自续跑 必须
+PAT_ENV = os.environ.get("DM_PAT", "").strip()        # 读写分仓 / 建新仓 / 自续跑 必须
 LIMIT_MB = int(os.environ.get("DM_LIMIT_MB", "700"))   # 单仓软上限，满了自动开下一个仓
 MAX_CMT = int(os.environ.get("DM_MAX_CMT", "12000"))
 MAX_EP = int(os.environ.get("DM_MAX_EP", "0"))         # 0 = 整部剧全部集
@@ -273,12 +273,31 @@ def full(repo):
     return repo if "/" in (repo or "") else "%s/%s" % (OWNER, repo)
 
 
+_PAT = {"v": PAT_ENV, "t": 0.0}
+
+
+def pat():
+    """跨仓读写用的 token。来源优先级：
+       ① DM_PAT 环境变量（Actions Secret，推荐）
+       ② 私有仓 tools/pat.txt（没有 Secrets 权限时的兜底，明文仅本仓可读）
+       空字符串 = 没有可用 PAT，此时写分仓必然 403（会被上游拦截，不会产生“假索引”）"""
+    if _PAT["v"]:
+        return _PAT["v"]
+    if _PAT["t"] and time.time() - _PAT["t"] < 600:
+        return ""
+    _PAT["t"] = time.time()
+    c, d = api("https://api.github.com/repos/%s/contents/tools/pat.txt" % REPO)
+    if c == 200 and d.get("content"):
+        _PAT["v"] = base64.b64decode(d["content"]).decode("utf-8", "ignore").strip()
+    return _PAT["v"]
+
+
 def gh(repo, path, method="GET", data=None):
     r = full(repo)
     tok = None
-    # Actions 内置 GITHUB_TOKEN 只对本仓有写权限；读写分仓（dytv-02…）必须走 DM_PAT
-    if r != REPO and PAT:
-        tok = PAT
+    # Actions 内置 GITHUB_TOKEN 只对本仓有写权限；读写分仓（dytv-02…）必须走 pat()
+    if r != REPO and pat():
+        tok = pat()
     return api("https://api.github.com/repos/%s/%s" % (r, path.lstrip("/")), method, data, tok)
 
 
@@ -329,7 +348,7 @@ def rotate(st, log):
     cur = int(st.get("seq", 1))
     for n in range(cur + 1, cur + 21):
         name = "%s-%02d" % (REPO_NAME if "-" not in REPO_NAME else REPO_NAME.split("-")[0], n)
-        code, _ = api("https://api.github.com/repos/%s/%s" % (OWNER, name), tok=(PAT or TOKEN))
+        code, _ = api("https://api.github.com/repos/%s/%s" % (OWNER, name), tok=(pat() or TOKEN))
         if code == 200:
             st["seq"] = n
             st["active"] = name
