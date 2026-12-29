@@ -1239,6 +1239,12 @@ def candidates(log):
         out += [(x[0], None, x[1], x[2]) for x in ntfy_candidates(log)][:3]
     except Exception:
         pass
+    # 客户端上报工单（queue/）也排最前：原来它在 watch.txt 后面，队列上千行时根本轮不到
+    code, data = gh(REPO, "contents/queue")
+    if code == 200:
+        for it in data:
+            nm = urllib.parse.unquote(it["name"]).replace(".json", "")
+            out.append((nm, None, "", ""))
     # 批量名单（热播 → 电视剧 → 电影）
     code, data = gh(REPO, "contents/watch.txt")
     if code == 200 and data.get("content"):
@@ -1251,12 +1257,7 @@ def candidates(log):
                     if w == "--slug" and i + 1 < len(parts):
                         hint = parts[i + 1]
                 out.append((parts[0], hint, "", ""))
-    code, data = gh(REPO, "contents/queue")
-    if code == 200:
-        for it in data:
-            nm = urllib.parse.unquote(it["name"]).replace(".json", "")
-            out.append((nm, None, "", ""))
-    # （上报已在最前面处理，这里不再重复）
+    # （上报与工单已在最前面处理，这里不再重复）
     seen, res = [], []
     for nm, hint, yr, ep in out:
         if nm not in seen:
@@ -1518,9 +1519,30 @@ def main(event, context):
             seen.add(t)
             total += n
             processed += 1
+            _qp = "queue/%s.json" % t
+            _qc, _qd = gh(REPO, "contents/" + urllib.parse.quote(_qp))
             if ok and n > 0:
-                gh(REPO, "contents/" + urllib.parse.quote("queue/%s.json" % t), "DELETE",
-                   {"message": "dm: 队列完成 " + t, "branch": "main"})
+                if _qc == 200 and _qd.get("sha"):
+                    gh(REPO, "contents/" + urllib.parse.quote(_qp), "DELETE",
+                       {"message": "dm: 队列完成 " + t, "branch": "main", "sha": _qd["sha"]})
+            elif _qc == 200 and _qd.get("sha"):
+                # 抓不到也得收尾：记次数，连续 3 次撤单，否则这个工单会永远占着队首
+                _tries = 1
+                try:
+                    _tries = int(json.loads(base64.b64decode(_qd.get("content") or "")).get("tries", 0)) + 1
+                except Exception:
+                    _tries = 1
+                if _tries >= 3:
+                    gh(REPO, "contents/" + urllib.parse.quote(_qp), "DELETE",
+                       {"message": "dm: 连续 %d 次未抓到，撤单 %s" % (_tries, t), "branch": "main",
+                        "sha": _qd["sha"]})
+                    log.append("%s: 连续 %d 次抓不到，工单已撤" % (t, _tries))
+                else:
+                    gh(REPO, "contents/" + urllib.parse.quote(_qp), "PUT",
+                       {"message": "dm: 第 %d 次未抓到 %s" % (_tries, t), "branch": "main",
+                        "content": base64.b64encode(json.dumps(
+                            {"title": t, "tries": _tries, "want": hint or "", "ts": time.time()},
+                            ensure_ascii=False).encode()).decode(), "sha": _qd["sha"]})
             try:
                 flush_watch(log)
             except Exception as e:
