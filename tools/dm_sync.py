@@ -246,7 +246,7 @@ REFRESH_MAX = int(os.environ.get("DM_REFRESH_MAX", "6"))        # 每轮最多�
 REFRESHED = []                                                  # 本轮已刷过的剧
 MIN_WRITE = int(os.environ.get("DM_MIN_KB", "50")) * 1024        # 生成内容小于这个就不写仓库（防空壳）
 AUDIT_BAD = 2048                                                 # 巡检：文件小于 2KB 视为空壳要修
-AUDIT_MAX = int(os.environ.get("DM_AUDIT_MAX", "40"))             # 每轮巡检最多修几集
+AUDIT_MAX = int(os.environ.get("DM_AUDIT_MAX", "200"))            # 每轮巡检最多修几集
 POLL = int(os.environ.get("DM_POLL", "45"))            # 空闲时轮询频道的间隔（秒）
 NTFY = os.environ.get("DM_NTFY", "dytv-q-8f3a2c")
 EST_EP_BYTES = 780 * 1024                              # 裸 xml 每集约 0.76MB，留点余量
@@ -731,8 +731,10 @@ def redispatch(log):
 
 # ---------------- 巡检自愈：把空壳/过小文件自动补回来 ----------------
 
-def audit(log):
-    """扫全库，把 0 字节或 <2KB 的空壳集重新抓一遍补上（每轮最多 AUDIT_MAX 集）"""
+def audit(log, cap=None):
+    """扫全库（含分仓），把 <2KB 的空壳集、以及“源上有仓里没有”的缺集补上。
+       cap 控制本轮最多补几集：主巡检用 AUDIT_MAX，滚动巡检用较小配额。"""
+    cap = int(cap or AUDIT_MAX)
     idx, _isha = read_json_file("index.json", {})
     idx = idx or {}
     groups = {}
@@ -764,7 +766,7 @@ def audit(log):
     if pr:
         log.append("巡检优先名单: %s" % ", ".join(pr))
     for title, sl, repo, key in items:
-        if fixed >= AUDIT_MAX:
+        if fixed >= cap:
             break
         year = key.split("#")[1] if "#" in key else ""
         try:
@@ -790,13 +792,13 @@ def audit(log):
         todo = [no for no in todo
                 if now - float(seen.get("%s#%d" % (sl, no), 0) or 0) > 7 * 86400]
         if title not in pr:
-            todo = todo[:8]
+            todo = todo[:24]
         if not todo:
             continue
         log.append("巡检：%s(%s@%s) 空壳 %d 集 / 缺失 %d 集 → 待补 %s"
                    % (title, sl, repo, len(bad), len(miss), todo[:10]))
         for no in todo:
-            if fixed >= AUDIT_MAX:
+            if fixed >= cap:
                 break
             if no not in eps:
                 seen["%s#%d" % (sl, no)] = now
@@ -846,6 +848,7 @@ def main(event, context):
     write_log(log)
     seen = set()
     refreshed = 0
+    last_audit = time.time()      # 开头刚巡检过，滚动巡检 30 分钟后再来
     defer = {}          # 剧名 -> 解禁时间（源限流时先挂起，去干别的）
     total = 0
     processed = 0
@@ -879,6 +882,14 @@ def main(event, context):
             write_log(log)
             time.sleep(60)
             continue
+        # 空闲滚动巡检：没有新剧可抓时，每 30 分钟补一次缺口（不用干等下一轮）
+        if WATCH and time.time() < end - 300 and time.time() - last_audit >= 1800:
+            last_audit = time.time()
+            try:
+                if audit(log, 60):
+                    write_log(log)
+            except Exception as e:
+                log.append("滚动巡检异常 %s" % e)
         if WATCH and refreshed < REFRESH_MAX and time.time() < end - 300:
             t = pick_refresh(log)
             if t:
