@@ -78,7 +78,13 @@ class RateLimited(Exception):
     pass
 
 
+COOL_UNTIL = 0.0        # 源站 429 后全局冷却到这个时刻，期间不再发请求（越撞越狠）
+
+
 def get(url, timeout=25, tries=2):
+    global COOL_UNTIL
+    if time.time() < COOL_UNTIL:
+        raise RateLimited("源冷却中")
     last = None
     for i in range(tries):
         try:
@@ -88,7 +94,7 @@ def get(url, timeout=25, tries=2):
         except urllib.error.HTTPError as e:
             last = e
             if e.code == 429:
-                time.sleep(2)
+                COOL_UNTIL = max(COOL_UNTIL, time.time() + 120)
                 raise RateLimited("429 限流")
             time.sleep(2)
         except Exception as e:
@@ -538,6 +544,9 @@ def fetch_one(title, log, sl=None, year="", eps=0):
             continue
         try:
             d = get(DD + "/comment/%s?withRelated=true&chConvert=0" % eps[no])
+        except RateLimited as e:
+            log.append("%s 第%d集 %s，中止本剧转去干别的" % (title, no, e))
+            raise
         except Exception as e:
             log.append("%s 第%d集 抓取失败 %s" % (title, no, e))
             continue
@@ -989,9 +998,9 @@ def main(event, context):
             t, hint, tyear, tep = todo[0]
             try:
                 n, ok = fetch_one(t, log, hint, tyear, tep)
-            except RateLimited:
-                defer[t] = time.time() + 150
-                log.append("%s 源限流：已存部分保留，挂起 2.5 分钟先去灌别的剧" % t)
+            except RateLimited as e:
+                defer[t] = max(time.time() + 150, COOL_UNTIL + 15)
+                log.append("%s 源限流（%s）：已存部分保留，挂起等冷却" % (t, e))
                 write_log(log)
                 continue
             except Exception as e:
