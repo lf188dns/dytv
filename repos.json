@@ -2,7 +2,7 @@
  "active": "dytv",
  "seq": 1,
  "used": 670528039,
- "limit_mb": 950,
+ "limit_mb": 700,
  "repos": [
   {
    "no": 1,
