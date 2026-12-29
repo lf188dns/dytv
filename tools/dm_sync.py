@@ -286,10 +286,20 @@ def pat():
     if _PAT["t"] and time.time() - _PAT["t"] < 600:
         return ""
     _PAT["t"] = time.time()
-    c, d = api("https://api.github.com/repos/%s/contents/tools/pat.txt" % REPO)
-    if c == 200 and d.get("content"):
-        _PAT["v"] = base64.b64decode(d["content"]).decode("utf-8", "ignore").strip()
-    return _PAT["v"]
+    for f in ("tools/pat.b64", "tools/pat.txt"):
+        c, d = api("https://api.github.com/repos/%s/contents/%s" % (REPO, f))
+        if c != 200 or not d.get("content"):
+            continue
+        txt = base64.b64decode(d["content"]).decode("utf-8", "ignore").strip()
+        if f.endswith(".b64"):
+            try:
+                txt = base64.b64decode(txt + "=" * (-len(txt) % 4)).decode("utf-8", "ignore").strip()
+            except Exception:
+                continue
+        if txt:
+            _PAT["v"] = txt
+            return txt
+    return ""
 
 
 def gh(repo, path, method="GET", data=None):
