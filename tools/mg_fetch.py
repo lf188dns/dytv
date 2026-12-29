@@ -6,9 +6,17 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 
 APP_UA = "Dalvik/2.1.0 (Linux; U; Android 16; 23127PN0CC Build/AP1A.240505.003)"
 
 def _get(url, ua=None, referer="https://www.mgtv.com/", timeout=25):
-    h = {"User-Agent": ua or UA, "Referer": referer}
-    r = urllib.request.Request(url, headers=h)
-    return urllib.request.urlopen(r, timeout=timeout).read().decode("utf-8", "ignore")
+    """默认整条链路都走芒果 App 伪装头，被拦才回落浏览器头。"""
+    uas = (ua,) if ua else (APP_UA, UA)
+    last = None
+    for u in uas:
+        h = {"User-Agent": u, "Referer": referer}
+        try:
+            r = urllib.request.Request(url, headers=h)
+            return urllib.request.urlopen(r, timeout=timeout).read().decode("utf-8", "ignore")
+        except Exception as e:
+            last = e
+    raise last
 
 def search(kw):
     ms = str(int(time.time() * 1000))
