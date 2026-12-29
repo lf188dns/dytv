@@ -234,7 +234,7 @@ REPO = os.environ.get("DM_REPO", "lf188dns/dytv")      # 01 号仓（索引、�
 OWNER = REPO.split("/")[0]
 REPO_NAME = REPO.split("/")[1]
 TOKEN = os.environ.get("GITHUB_TOKEN", "")             # Actions 自带，读写本仓够用
-PAT = os.environ.get("DM_PAT", "")                     # 建新仓 / 自续跑 才需要
+PAT = os.environ.get("DM_PAT", "")                     # 读写分仓 / 建新仓 / 自续跑 必须
 LIMIT_MB = int(os.environ.get("DM_LIMIT_MB", "700"))   # 单仓软上限，满了自动开下一个仓
 MAX_CMT = int(os.environ.get("DM_MAX_CMT", "12000"))
 MAX_EP = int(os.environ.get("DM_MAX_EP", "0"))         # 0 = 整部剧全部集
@@ -274,7 +274,12 @@ def full(repo):
 
 
 def gh(repo, path, method="GET", data=None):
-    return api("https://api.github.com/repos/%s/%s" % (full(repo), path.lstrip("/")), method, data)
+    r = full(repo)
+    tok = None
+    # Actions 内置 GITHUB_TOKEN 只对本仓有写权限；读写分仓（dytv-02…）必须走 DM_PAT
+    if r != REPO and PAT:
+        tok = PAT
+    return api("https://api.github.com/repos/%s/%s" % (r, path.lstrip("/")), method, data, tok)
 
 
 def read_json_file(path, default=None):
@@ -323,7 +328,7 @@ def rotate(st, log):
     cur = int(st.get("seq", 1))
     for n in range(cur + 1, cur + 21):
         name = "%s-%02d" % (REPO_NAME if "-" not in REPO_NAME else REPO_NAME.split("-")[0], n)
-        code, _ = api("https://api.github.com/repos/%s/%s" % (OWNER, name))
+        code, _ = api("https://api.github.com/repos/%s/%s" % (OWNER, name), tok=(PAT or TOKEN))
         if code == 200:
             st["seq"] = n
             st["active"] = name
@@ -428,7 +433,6 @@ def fetch_one(title, log, sl=None, year="", eps=0):
         else:
             sl = slug(title)
     log.append("%s -> 命中 %s（%d 集，源%s）｜写入 %s/%s" % (title, real, len(nos), y4 or "-", repo, sl))
-    upd_index(title, real, sl, repo, year)
     use_gz = drama_uses_gz(repo, sl)
     done = 0
     first = nos[0] if nos else 0
@@ -467,6 +471,11 @@ def fetch_one(title, log, sl=None, year="", eps=0):
         else:
             log.append("%s 第%d集 提交失败 HTTP %s" % (title, no, code))
         time.sleep(2.2)
+    # 索引必须等数据真的落地：首集确实在仓里才登记，杜绝“有索引无数据”
+    if done > 0:
+        _chk = nos[0] if nos else 0
+        if _chk and has_ep(repo, sl, _chk):
+            upd_index(title, real, sl, repo, year)
     save_state(st, sha, "dm: 分仓用量 +%d" % done)
     if done > 0:
         try:
