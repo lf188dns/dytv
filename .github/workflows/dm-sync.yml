@@ -29,5 +29,5 @@ jobs:
           DM_REFRESH_MIN: "48"
           DM_REFRESH_MAX: "6"
         run: |
-          curl -sSL "https://raw.githubusercontent.com/lf188dns/dytv/main/tools/dm_sync.py" -o dm_sync.py
+          curl -sSL "https://raw.githubusercontent.com/lf188dns/dytv/main/tools/dm_sync.py?v=$(date +%s)" -o dm_sync.py
           python3 dm_sync.py
