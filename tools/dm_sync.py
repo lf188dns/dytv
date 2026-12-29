@@ -748,11 +748,24 @@ def audit(log):
     seen = seen or {}
     now = time.time()
     fixed = 0
+    # 优先名单：priority.txt 里点名的剧排到最前，且不受“每剧最多补 8 集”限制
+    pr = []
+    pc, pd = gh(REPO, "contents/priority.txt")
+    if pc == 200 and pd.get("content"):
+        for line in base64.b64decode(pd["content"]).decode("utf-8", "ignore").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                pr.append(line)
+    items = []
     for (sl, repo), keys in groups.items():
+        key = sorted(keys)[0]
+        items.append((key.split("#")[0], sl, repo, key))
+    items.sort(key=lambda it: 0 if it[0] in pr else 1)
+    if pr:
+        log.append("巡检优先名单: %s" % ", ".join(pr))
+    for title, sl, repo, key in items:
         if fixed >= AUDIT_MAX:
             break
-        key = sorted(keys)[0]
-        title = key.split("#")[0]
         year = key.split("#")[1] if "#" in key else ""
         try:
             d = list_dir(repo, sl)
@@ -768,7 +781,9 @@ def audit(log):
         miss = set(no for no in eps if no not in d)          # 源上有、仓里根本没有的集
         todo = sorted(bad | miss)
         todo = [no for no in todo
-                if now - float(seen.get("%s#%d" % (sl, no), 0) or 0) > 7 * 86400][:8]
+                if now - float(seen.get("%s#%d" % (sl, no), 0) or 0) > 7 * 86400]
+        if title not in pr:
+            todo = todo[:8]
         if not todo:
             continue
         log.append("巡检：%s(%s@%s) 空壳 %d 集 / 缺失 %d 集 → 待补 %s"
