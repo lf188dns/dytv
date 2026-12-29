@@ -772,7 +772,14 @@ def audit(log):
         except Exception:
             continue
         bad = set(no for no, b in d.items() if b < AUDIT_BAD)
-        hit = resolve(title, year, 0)
+        try:
+            hit = resolve(title, year, 0)
+        except RateLimited:
+            log.append("巡检：%s 源限流，本轮跳过，下轮再补" % title)
+            continue
+        except Exception as e:
+            log.append("巡检：%s 定位异常 %s，跳过" % (title, e))
+            continue
         if not hit:
             if bad:
                 log.append("巡检：%s(%s@%s) 有空壳但源上找不到，跳过" % (title, sl, repo))
