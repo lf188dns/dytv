@@ -323,8 +323,9 @@ def save_state(st, sha, msg="chore: 更新分仓状态"):
 
 def rotate(st, log):
     """当前仓装不下了：切到下一个【预建】的带序号仓 dytv-02、dytv-03…
-    预建仓已由助手批量创建（dytv-02 ~ dytv-10），运行时不需要任何建仓权限，
-    因此不再依赖 DM_PAT；全部用尽时只在日志里告警，绝不中断整轮任务。"""
+    预建仓已批量建好（dytv-02 ~ dytv-20，共 20 个仓 ≈ 14GB），运行时不需要建仓权限；
+    但跨仓写必须靠 DM_PAT（Actions 内置 token 只限本仓），否则写别仓一律 403。
+    全部用尽时只在日志里告警，绝不中断整轮任务。"""
     cur = int(st.get("seq", 1))
     for n in range(cur + 1, cur + 21):
         name = "%s-%02d" % (REPO_NAME if "-" not in REPO_NAME else REPO_NAME.split("-")[0], n)
