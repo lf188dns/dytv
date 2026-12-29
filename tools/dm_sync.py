@@ -759,7 +759,13 @@ def ntfy_candidates(log):
     return out
 
 
+CAND_CACHE, CAND_AT = [], 0.0
+
+
 def candidates(log):
+    global CAND_CACHE, CAND_AT
+    if CAND_CACHE and time.time() - CAND_AT < 60:
+        return CAND_CACHE          # 60 秒内复用，别每轮都去打频道和仓库
     out = []
     # 批量名单优先（热播 → 电视剧 → 电影）：频道上报容易被灌垃圾条目，放前面会把源站配额吃光
     code, data = gh(REPO, "contents/watch.txt")
@@ -785,6 +791,7 @@ def candidates(log):
         if nm not in seen:
             seen.append(nm)
             res.append((nm, hint, yr, ep))
+    CAND_CACHE, CAND_AT = res, time.time()
     return res
 
 
