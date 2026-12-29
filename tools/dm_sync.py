@@ -1516,6 +1516,11 @@ def main(event, context):
             redispatch(log) if WATCH else None
             break
         time.sleep(POLL)
+    # 整班 0 产出要留个醒目的印记：不然上一班跑完了你还以为在正常干活
+    if processed == 0:
+        log.append("!! 本班 0 部剧处理、0 条写入：不是没剧，是抓取链路可能全挂了，查上面的源日志")
+    elif total == 0:
+        log.append("!! 本班处理了 %d 部但 0 条写入：四个直连源和聚合都没拿到数据，看是不是全平台限流" % processed)
     write_log(log)
     return {"ok": True, "committed": total, "dramas": processed, "log": log[-40:]}
 
