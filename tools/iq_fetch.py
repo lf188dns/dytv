@@ -2,11 +2,24 @@
 """爱奇艺弹幕直连：搜索拿linkId -> decode拿tvid/albumId -> avlistinfo拿分集 -> cmts分片(zlib)"""
 import urllib.request, json, re, zlib, time
 
-UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
-H = {"User-Agent": UA, "Referer": "https://www.iqiyi.com/", "Origin": "https://www.iqiyi.com"}
+# 伪装成爱奇艺安卓 App（pcv 13.074 那一套），比浏览器头稳
+UA_APP = ("Mozilla/5.0 (Linux; Android 12; 23127PN0CC Build/SP1A.210812.016; wv) "
+          "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.144 "
+          "Mobile Safari/537.36 iQIYI/13.074.22699")
+UA_WEB = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
+UA = UA_APP
+
 
 def _get(u, timeout=25):
-    return urllib.request.urlopen(urllib.request.Request(u, headers=H), timeout=timeout).read()
+    last = None
+    for ua in (UA_APP, UA_WEB):
+        h = {"User-Agent": ua, "Referer": "https://www.iqiyi.com/",
+             "Origin": "https://www.iqiyi.com", "Accept": "*/*"}
+        try:
+            return urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=timeout).read()
+        except Exception as e:
+            last = e
+    raise last
 
 def _json(u):
     return json.loads(_get(u).decode("utf-8", "ignore"))
