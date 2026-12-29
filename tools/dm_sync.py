@@ -363,6 +363,10 @@ def rotate(st, log):
     但跨仓写必须靠 DM_PAT（Actions 内置 token 只限本仓），否则写别仓一律 403。
     全部用尽时只在日志里告警，绝不中断整轮任务。"""
     cur = int(st.get("seq", 1))
+    if not pat():
+        log.append("!! 没有跨仓写权限（DM_PAT 未配），先不切仓，继续写 %s；配好权限后自动恢复"
+                   % st.get("active"))
+        return st
     for n in range(cur + 1, cur + 21):
         name = "%s-%02d" % (REPO_NAME if "-" not in REPO_NAME else REPO_NAME.split("-")[0], n)
         code, _ = api("https://api.github.com/repos/%s/%s" % (OWNER, name), tok=(pat() or TOKEN))
