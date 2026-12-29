@@ -513,11 +513,94 @@ def drama_uses_gz(repo, sl):
     return False
 
 
+
+# ---------------- 优酷直连兜底（弹弹play 无数据时） ----------------
+def fetch_one_youku(title, log, sl=None, year=""):
+    """优酷弹幕直连：匿名 token + 按分钟签名 POST，不需要登录 cookie。
+    实测 2026-12-30：一集 1.6~1.8 万条，约 20 秒/集；写裸 .xml（客户端不认 .gz）。"""
+    try:
+        import sys as _sys
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in _sys.path:
+            _sys.path.insert(0, _d)
+        import yk_fetch as YK
+    except Exception as e:
+        log.append("%s: 优酷模块不可用 %s" % (title, e))
+        return 0, False
+    try:
+        cands = YK.search(title)
+    except Exception as e:
+        log.append("%s: 优酷搜索失败 %s" % (title, e))
+        return 0, False
+    y4 = str(year or "")[:4]
+    best = YK.pick(title, cands, int(y4) if y4.isdigit() else None)
+    if not best:
+        log.append("%s: 优酷也无此剧" % title)
+        return 0, False
+    eps = YK.episodes(best["showId"])
+    if not eps:
+        log.append("%s: 优酷分集为空" % title)
+        return 0, False
+    if MAX_EP > 0:
+        eps = eps[:MAX_EP]
+    log.append("%s: 优酷命中 %s（%d 集）" % (title, best["title"], len(eps)))
+    st, sha = load_state()
+    st = ensure_room(st, log, len(eps) * EST_EP_BYTES)
+    repo = st["active"]
+    if not sl:
+        sl = slug(title)
+    have = list_dir(repo, sl)
+    done = 0
+    zero_run = 0
+    for stage, vid in eps:
+        if have.get(stage):
+            continue
+        try:
+            rows = YK.danmu_one(vid)
+        except Exception as e:
+            log.append("%s 优酷第%d集失败 %s" % (title, stage, e))
+            continue
+        if not rows:
+            zero_run += 1
+            if done == 0 and zero_run >= 3:
+                log.append("%s: 优酷连续 %d 集无弹幕，放弃本剧" % (title, zero_run))
+                break
+            continue
+        zero_run = 0
+        cmts = [{"p": "%.2f,1,16777215" % t, "m": c} for t, c, u in rows]
+        xml, n = to_xml(cmts)
+        if n == 0:
+            continue
+        raw = xml.encode("utf-8")
+        code = put_gz(repo, "xml/%s/%d.xml" % (sl, stage), raw, "dm(yk): %s 第%d集 %d条" % (title, stage, n))
+        if code in (200, 201):
+            done += 1
+            st["used"] = int(st.get("used", 0)) + len(raw)
+            for it in st.get("repos", []):
+                if it.get("name") == repo:
+                    it["used"] = int(it.get("used", 0)) + len(raw)
+            log.append("%s 优酷第%d集 %d条 %.0fKB 已存 %s" % (title, stage, n, len(raw) / 1024.0, repo))
+        else:
+            log.append("%s 优酷第%d集 提交失败 HTTP %s" % (title, stage, code))
+        time.sleep(0.4)
+    if done > 0 and has_ep(repo, sl, eps[0][0]):
+        upd_index(title, best["title"], sl, repo, year)
+    save_state(st, sha, "dm: 优酷补 %d 集" % done)
+    if done > 0:
+        try:
+            meta, msha = load_meta()
+            meta[(title + "#" + y4) if y4 else title] = {"slug": sl, "repo": repo, "ts": time.time(), "year": y4}
+            save_meta(meta, msha, "meta: 已收录(优酷) " + title)
+        except Exception:
+            pass
+    return done, (done > 0)
+
+
 def fetch_one(title, log, sl=None, year="", eps=0):
     hit = resolve(title, year, eps, probe=eps, log=log)
     if not hit:
-        log.append("%s: 上游无此剧" % title)
-        return 0, False
+        log.append("%s: 弹弹play 无此剧，转优酷直连" % title)
+        return fetch_one_youku(title, log, sl=sl, year=year)
     real, eps = hit
     nos = sorted(eps)
     if MAX_EP > 0:
@@ -595,6 +678,10 @@ def fetch_one(title, log, sl=None, year="", eps=0):
             save_meta(meta, msha, "meta: 已收录 " + title)
         except Exception:
             pass
+    if done == 0:
+        yk_done, _ = fetch_one_youku(title, log, sl=sl, year=year)
+        if yk_done:
+            return yk_done, True
     return done, True
 
 
