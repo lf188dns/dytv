@@ -30,9 +30,24 @@ jobs:
           DM_REFRESH_MIN: "48"
           DM_REFRESH_MAX: "6"
         run: |
-          curl -sSL "https://raw.githubusercontent.com/lf188dns/dytv/main/tools/dm_sync.py?v=$(date +%s)" -o dm_sync.py
-          # 四平台直连抓取器必须一起落地，否则巡检/补数据会因模块缺失全部跳过
-          for f in yk_fetch mg_fetch tx_fetch iq_fetch; do
-            curl -sSL "https://raw.githubusercontent.com/lf188dns/dytv/main/tools/$f.py?v=$(date +%s)" -o $f.py
+          fetch_py() {
+            # 主链路 raw，备用 jsDelivr；每次重试 3 遍，落盘还要校验大小（防 0 字节/错误页）
+            for url in "https://raw.githubusercontent.com/lf188dns/dytv/main/tools/$1.py?v=$(date +%s)" \
+                       "https://cdn.jsdelivr.net/gh/lf188dns/dytv@main/tools/$1.py"; do
+              for i in 1 2 3; do
+                if curl -sSL --max-time 60 "$url" -o "$1.py" && [ "$(wc -c < "$1.py")" -gt 500 ]; then
+                  return 0
+                fi
+                sleep 3
+              done
+            done
+            echo "!! $1.py 取不回来（运行时还会自愈重试）" >&2
+            return 1
+          }
+          miss=0
+          for f in dm_sync yk_fetch mg_fetch tx_fetch iq_fetch; do
+            fetch_py "$f" || miss=$((miss+1))
           done
+          [ -s dm_sync.py ] || { echo "!! dm_sync.py 取不到，本班中止" >&2; exit 1; }
+          [ "$miss" -ge 4 ] && { echo "!! 四个抓取器全没下来，本班中止" >&2; exit 1; }
           python3 dm_sync.py
