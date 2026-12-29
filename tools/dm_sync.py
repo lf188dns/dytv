@@ -528,6 +528,11 @@ def fetch_one(title, log, sl=None, year="", eps=0):
     use_gz = drama_uses_gz(repo, sl)
     done = 0
     first = nos[0] if nos else 0
+    _have = list_dir(repo, sl)
+    _miss = [n for n in nos if not _have.get(n)]
+    if nos and not _miss:
+        CLEAN_DONE.append(title)          # 源上所有集仓里都有：算完成，回收 watch.txt 那一行
+        return 0, True
     for no in nos:
         if has_ep(repo, sl, no):
             continue
@@ -927,6 +932,35 @@ def dump_dirs(log, force=False):
     log.append("目录清单已更新 %d 条" % len(dirs))
 
 
+CLEAN_DONE = []
+
+
+def flush_watch(log):
+    """watch.txt 里已经补齐的剧自动删掉，避免每轮重复搜索、白占源站配额"""
+    if not CLEAN_DONE:
+        return
+    code, d = gh(REPO, "contents/watch.txt")
+    if code != 200 or not d.get("content"):
+        return
+    raw = base64.b64decode(d["content"]).decode("utf-8", "ignore").splitlines()
+    keep, drop = [], 0
+    for l in raw:
+        s = l.strip()
+        if not s or s.startswith("#"):
+            keep.append(l)
+            continue
+        if s.split()[0] in CLEAN_DONE:
+            drop += 1
+            continue
+        keep.append(l)
+    if drop:
+        gh(REPO, "contents/watch.txt", "PUT", {"message": "dm: 回收已完成 %d 部" % drop,
+            "branch": "main", "sha": d.get("sha"),
+            "content": base64.b64encode(("\n".join(keep) + "\n").encode()).decode()})
+        log.append("watch.txt 回收已完成 %d 部（剩 %d 行）" % (drop, len(keep)))
+    CLEAN_DONE[:] = []
+
+
 def main(event, context):
     log = ["== %s 启动 WATCH=%s ==" % (time.strftime("%Y-%m-%d %H:%M:%S"), WATCH)]
     if not TOKEN:
@@ -969,6 +1003,10 @@ def main(event, context):
             if ok and n > 0:
                 gh(REPO, "contents/" + urllib.parse.quote("queue/%s.json" % t), "DELETE",
                    {"message": "dm: 队列完成 " + t, "branch": "main"})
+            try:
+                flush_watch(log)
+            except Exception as e:
+                log.append("回收名单异常 %s" % e)
             write_log(log)
             continue
         if WATCH and defer and all(defer.get(c[0], 0) > time.time()
