@@ -737,37 +737,43 @@ def audit(log):
     idx = idx or {}
     groups = {}
     for k, v in idx.items():
-        sl = str(v).split("@")[0]
-        groups.setdefault(sl, [])
-        if k not in groups[sl]:
-            groups[sl].append(k)
+        raw = str(v)
+        sl = raw.split("@")[0]
+        repo = raw.split("@")[1] if "@" in raw else REPO_NAME
+        g = (sl, repo)
+        groups.setdefault(g, [])
+        if k not in groups[g]:
+            groups[g].append(k)
     seen, _asha = read_json_file("audit.json", {})
     seen = seen or {}
     now = time.time()
     fixed = 0
-    for sl, keys in groups.items():
+    for (sl, repo), keys in groups.items():
         if fixed >= AUDIT_MAX:
             break
         key = sorted(keys)[0]
         title = key.split("#")[0]
         year = key.split("#")[1] if "#" in key else ""
         try:
-            d = list_dir(REPO, sl)
+            d = list_dir(repo, sl)
         except Exception:
             continue
-        bad = [no for no, b in d.items() if b < AUDIT_BAD]
-        if not bad:
-            continue
-        bad = [no for no in bad if now - float(seen.get("%s#%d" % (sl, no), 0) or 0) > 7 * 86400]
-        if not bad:
-            continue
-        log.append("巡检：%s(%s) 发现 %d 集空壳 %s" % (title, sl, len(bad), sorted(bad)[:10]))
+        bad = set(no for no, b in d.items() if b < AUDIT_BAD)
         hit = resolve(title, year, 0)
         if not hit:
-            log.append("巡检：%s 源上找不到，跳过" % title)
+            if bad:
+                log.append("巡检：%s(%s@%s) 有空壳但源上找不到，跳过" % (title, sl, repo))
             continue
         real, eps = hit
-        for no in sorted(bad):
+        miss = set(no for no in eps if no not in d)          # 源上有、仓里根本没有的集
+        todo = sorted(bad | miss)
+        todo = [no for no in todo
+                if now - float(seen.get("%s#%d" % (sl, no), 0) or 0) > 7 * 86400][:8]
+        if not todo:
+            continue
+        log.append("巡检：%s(%s@%s) 空壳 %d 集 / 缺失 %d 集 → 待补 %s"
+                   % (title, sl, repo, len(bad), len(miss), todo[:10]))
+        for no in todo:
             if fixed >= AUDIT_MAX:
                 break
             if no not in eps:
@@ -785,13 +791,14 @@ def audit(log):
                 seen["%s#%d" % (sl, no)] = now
                 continue
             p = urllib.parse.quote("xml/%s/%d.xml" % (sl, no))
-            code, cur = gh(full(REPO), "contents/" + p)
+            code, cur = gh(full(repo), "contents/" + p)
             body = {"message": "dm: 巡检修复 %s 第%d集 %d条" % (title, no, n),
                     "branch": "main", "content": base64.b64encode(raw).decode()}
             if code == 200 and isinstance(cur, dict) and cur.get("sha"):
                 body["sha"] = cur["sha"]
-            c2 = gh(full(REPO), "contents/" + p, "PUT", body)[0]
-            log.append("巡检 %s 第%d集 已修复 %d条 %.0fKB -> %s" % (title, no, n, len(raw) / 1024.0, c2))
+            c2 = gh(full(repo), "contents/" + p, "PUT", body)[0]
+            log.append("巡检 %s 第%d集 已修复 %d条 %.0fKB -> %s@%s"
+                       % (title, no, n, len(raw) / 1024.0, c2, repo))
             if c2 in (200, 201):
                 fixed += 1
                 seen.pop("%s#%d" % (sl, no), None)
