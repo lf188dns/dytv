@@ -2,16 +2,35 @@
 """腾讯视频直连：MbSearch搜剧(只留playSites含qq的自有版权) -> GetPageData取分集 -> barrage base+segment拉弹幕"""
 import urllib.request, json, re, time
 
-UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
-H = {"User-Agent": UA, "Content-Type": "application/json",
-     "Origin": "https://v.qq.com", "Referer": "https://v.qq.com/"}
+# 伪装成腾讯视频安卓 App：接口本来就是这个客户端在调，用 App 头比浏览器头稳，也不容易被当爬虫拦
+UA_APP = ("Mozilla/5.0 (Linux; Android 12; 23127PN0CC Build/SP1A.210812.016; wv) "
+          "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.144 "
+          "Mobile Safari/537.36 TencentVideo/8.2.96")
+UA_WEB = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
+UA = UA_APP
+
+
+def _open(u, data=None, timeout=30):
+    """App 头优先，被拦了自动回落浏览器头，两套都不行才抛。"""
+    last = None
+    for ua in (UA_APP, UA_WEB):
+        h = {"User-Agent": ua, "Content-Type": "application/json",
+             "Origin": "https://v.qq.com", "Referer": "https://v.qq.com/",
+             "Accept": "application/json, text/plain, */*"}
+        try:
+            return urllib.request.urlopen(urllib.request.Request(u, data=data, headers=h),
+                                          timeout=timeout).read()
+        except Exception as e:
+            last = e
+    raise last
+
 
 def _post(u, p, timeout=30):
-    req = urllib.request.Request(u, data=json.dumps(p).encode(), headers=H)
-    return json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "ignore"))
+    return json.loads(_open(u, json.dumps(p).encode(), timeout).decode("utf-8", "ignore"))
+
 
 def _get(u, timeout=30):
-    return urllib.request.urlopen(urllib.request.Request(u, headers=H), timeout=timeout).read().decode("utf-8", "ignore")
+    return _open(u, None, timeout).decode("utf-8", "ignore")
 
 def search(kw):
     p = {"query": kw, "version": "25071701", "clientType": 1, "filterValue": "", "uuid": "",
