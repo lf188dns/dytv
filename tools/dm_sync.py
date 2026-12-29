@@ -891,6 +891,42 @@ def audit(log, cap=None):
     return fixed
 
 
+DIRS_PATH = "dirs.json"
+DIRS_AT = [0.0]
+DIRS_EVERY = 1800          # 半小时刷一次；只有内容变化才提交，避免无谓提交
+
+
+def dump_dirs(log, force=False):
+    """把每个仓 xml/ 下真实存在的剧目录写成 dirs.json。
+       客户端用它判断“索引指向的那个仓里到底有没有这部剧”，防止索引登记了空仓导致没弹幕。
+       这一步只读目录、不碰弹幕数据，成本 20 次 API/半小时。"""
+    now = time.time()
+    if not force and now - DIRS_AT[0] < DIRS_EVERY:
+        return
+    st, _ = load_state()
+    names = [REPO_NAME]
+    for it in st.get("repos", []):
+        n = it.get("name")
+        if n and n not in names:
+            names.append(n)
+    dirs = []
+    for r in names:
+        code, d = gh(full(r), "contents/xml")
+        if code != 200 or not isinstance(d, list):
+            continue
+        for it in d:
+            if it.get("type") == "dir" and it.get("name"):
+                dirs.append("%s/%s" % (r, it["name"]))
+    DIRS_AT[0] = now
+    if not dirs:
+        return
+    old, sha = read_json_file(DIRS_PATH, [])
+    if isinstance(old, list) and sorted(old) == sorted(dirs):
+        return
+    write_json_file(DIRS_PATH, dirs, "dm: 更新仓内目录清单 %d 条" % len(dirs), sha)
+    log.append("目录清单已更新 %d 条" % len(dirs))
+
+
 def main(event, context):
     log = ["== %s 启动 WATCH=%s ==" % (time.strftime("%Y-%m-%d %H:%M:%S"), WATCH)]
     if not TOKEN:
@@ -900,6 +936,10 @@ def main(event, context):
         audit(log)
     except Exception as e:
         log.append("巡检异常 %s" % e)
+    try:
+        dump_dirs(log, force=True)
+    except Exception as e:
+        log.append("目录清单刷新异常 %s" % e)
     write_log(log)
     seen = set()
     refreshed = 0
@@ -945,6 +985,10 @@ def main(event, context):
                     write_log(log)
             except Exception as e:
                 log.append("滚动巡检异常 %s" % e)
+            try:
+                dump_dirs(log)
+            except Exception as e:
+                log.append("目录清单刷新异常 %s" % e)
         if WATCH and refreshed < REFRESH_MAX and time.time() < end - 300:
             t = pick_refresh(log)
             if t:
