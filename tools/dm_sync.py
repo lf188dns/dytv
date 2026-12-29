@@ -79,7 +79,7 @@ class RateLimited(Exception):
 
 
 COOL_UNTIL = 0.0        # 源站 429 后全局冷却到这个时刻，期间不再发请求（越撞越狠）
-HITS = 0                # 本轮连续 429 次数：冷却按 2/4/8/16/30 分钟递增，成功一次即归零
+HITS = 0                # 本轮连续 429 次数：冷却 60/90/120/150 秒，成功一次即归零（实测源 40 秒就恢复）
 
 
 def get(url, timeout=25, tries=2):
@@ -97,7 +97,7 @@ def get(url, timeout=25, tries=2):
             last = e
             if e.code == 429:
                 HITS += 1
-                wait = min(120 * (2 ** min(HITS - 1, 4)), 1800)
+                wait = min(60 + 30 * min(HITS - 1, 3), 180)   # 实测恢复约 40 秒，60 秒起、最多 3 分钟
                 COOL_UNTIL = max(COOL_UNTIL, time.time() + wait)
                 raise RateLimited("429 限流，冷却 %d 秒" % wait)
             time.sleep(2)
@@ -786,6 +786,11 @@ def candidates(log):
 
 
 def write_log(log):
+    try:
+        if log:
+            print("[log] " + log[-1], flush=True)
+    except Exception:
+        pass
     try:
         put_file("last_run.log", "\n".join(log[-400:]), "dm: 运行日志")
     except Exception:
