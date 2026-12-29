@@ -280,6 +280,7 @@ PAT_ENV = os.environ.get("DM_PAT", "").strip()        # 读写分仓 / 建新仓
 LIMIT_MB = int(os.environ.get("DM_LIMIT_MB", "700"))   # 单仓软上限，满了自动开下一个仓
 MAX_CMT = int(os.environ.get("DM_MAX_CMT", "12000"))
 MAX_EP = int(os.environ.get("DM_MAX_EP", "0"))         # 0 = 整部剧全部集
+SKIP_ANIME = os.environ.get("DM_SKIP_ANIME", "1") == "1"  # 1 = 动漫不主动批量跑，只等人上报
 DENS = int(os.environ.get("DM_DENS", "0"))              # 每秒最多上屏几条；0=不限（全保留，只摊开0秒）
 WATCH = os.environ.get("DM_WATCH", "0") == "1"          # 1 = 常驻守望（有上报立刻灌）
 RUN_HOURS = float(os.environ.get("DM_RUN_HOURS", "5.8"))
@@ -370,6 +371,30 @@ def write_json_file(path, obj, msg, sha=None):
         body["sha"] = sha
     return gh(REPO, "contents/" + urllib.parse.quote(path), "PUT", body)[0]
 
+
+
+
+def is_reported(title):
+    """这部是不是有人上报过（queue/ 里有同名工单）。上报的动漫照抓，没上报的动漫跳过。"""
+    try:
+        code, _ = gh(REPO, "contents/" + urllib.parse.quote("queue/%s.json" % title))
+        return code == 200
+    except Exception:
+        return False
+
+
+def _anime_skip(title, best, log):
+    """动漫类（动漫/动画）默认不主动跑，避免把池子容量耗在没人看的番上。"""
+    if not SKIP_ANIME:
+        return False
+    ty = (best.get("type") or "") + " " + (best.get("title") or "")
+    if ("动漫" in ty) or ("动画" in ty) or ("番剧" in ty):
+        if is_reported(title):
+            log.append("%s: 动漫但有人上报，照抓" % title)
+            return False
+        log.append("%s: 是动漫（%s），按设置不主动跑，等上报" % (title, best.get("title")))
+        return True
+    return False
 
 
 # ---------------- 抓取器自愈加载 ----------------
@@ -608,6 +633,8 @@ def fetch_one_youku(title, log, sl=None, year=""):
         return 0, False
     y4 = str(year or "")[:4]
     best = YK.pick(title, cands, int(y4) if y4.isdigit() else None)
+    if best and _anime_skip(title, best, log):
+        return 0, False
     if not best:
         log.append("%s: 优酷也无此剧" % title)
         return 0, False
@@ -690,6 +717,8 @@ def fetch_one_mango(title, log, sl=None, year=""):
         return 0, False
     y4 = str(year or "")[:4]
     best = MG.pick(title, cands, int(y4) if y4.isdigit() else None)
+    if best and _anime_skip(title, best, log):
+        return 0, False
     if not best:
         log.append("%s: 芒果也无此剧" % title)
         return 0, False
@@ -770,6 +799,8 @@ def fetch_one_tencent(title, log, sl=None, year=""):
         return 0, False
     y4 = str(year or "")[:4]
     best = TX.pick(title, cands, int(y4) if y4.isdigit() else None)
+    if best and _anime_skip(title, best, log):
+        return 0, False
     if not best:
         log.append("%s: 腾讯也无此剧" % title)
         return 0, False
@@ -850,6 +881,8 @@ def fetch_one_iqiyi(title, log, sl=None, year=""):
         return 0, False
     y4 = str(year or "")[:4]
     best = IQ.pick(title, cands, int(y4) if y4.isdigit() else None)
+    if best and _anime_skip(title, best, log):
+        return 0, False
     if not best:
         log.append("%s: 爱奇艺也无此剧" % title)
         return 0, False
