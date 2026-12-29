@@ -410,6 +410,7 @@ def rotate(st, log):
                    % st.get("active"))
         return st
     base = REPO_NAME if "-" not in REPO_NAME else REPO_NAME.split("-")[0]
+    _ok = False
     for n in range(cur + 1, cur + 101):
         name = "%s-%02d" % (base, n)
         code, _ = api("https://api.github.com/repos/%s/%s" % (OWNER, name), tok=(pat() or TOKEN))
@@ -453,9 +454,30 @@ def cur_used(st):
     return int(st.get("used", 0))
 
 
-def ensure_room(st, log, need):
+def ensure_room(st, log, need, sl=None):
     if st.get("exhausted"):
         return st
+    # 已经在某个仓里的剧，必须继续写那个仓：索引只记一个 repo，
+    # 一旦后半部落到新仓，客户端就只看到前半部（宝珠就被这样拆成过两仓）。
+    if sl:
+        try:
+            idx, _ = read_json_file("index.json", {})
+            for k, v in (idx or {}).items():
+                raw = str(v)
+                if raw.split("@")[0] == sl:
+                    # 老索引条目不带 @repo，默认就是 01 号仓
+                    r = raw.split("@")[1] if "@" in raw else REPO_NAME
+                    if r and r != st.get("active"):
+                        st = dict(st)
+                        log.append("%s: 沿用原仓 %s（原 active=%s，不拆剧）"
+                                   % (sl, r, st.get("active")))
+                        st["active"] = r
+                        st["used"] = next((int(it.get("used") or 0)
+                                           for it in (st.get("repos") or [])
+                                           if it.get("name") == r), 0)
+                    return st
+        except Exception:
+            pass
     if cur_used(st) + need <= LIMIT_MB * 1024 * 1024:
         return st
     st = rotate(st, log)
@@ -474,10 +496,12 @@ def has_ep(repo, sl, no):
 def put_gz(repo, path, raw, msg):
     body = {"message": msg, "branch": "main", "content": base64.b64encode(raw).decode()}
     code = gh(full(repo), "contents/" + urllib.parse.quote(path), "PUT", body)[0]
-    if code == 422:   # 已存在但没带 sha：补一次
+    # 422=已存在缺 sha；409=并发/冲突（宝珠第2集就是 409 一直没补上）→ 都带 sha 再试一次
+    if code in (409, 422, 500, 502, 503):
         c2, d2 = gh(full(repo), "contents/" + urllib.parse.quote(path))
-        if c2 == 200 and d2.get("sha"):
+        if c2 == 200 and isinstance(d2, dict) and d2.get("sha"):
             body["sha"] = d2["sha"]
+            time.sleep(1.0)
             code = gh(full(repo), "contents/" + urllib.parse.quote(path), "PUT", body)[0]
     return code
 
@@ -561,7 +585,7 @@ def fetch_one_youku(title, log, sl=None, year=""):
         eps = eps[:MAX_EP]
     log.append("%s: 优酷命中 %s（%d 集）" % (title, best["title"], len(eps)))
     st, sha = load_state()
-    st = ensure_room(st, log, len(eps) * EST_EP_BYTES)
+    st = ensure_room(st, log, len(eps) * EST_EP_BYTES, sl=sl)
     repo = st["active"]
     if not sl:
         sl = slug(title)
@@ -582,6 +606,10 @@ def fetch_one_youku(title, log, sl=None, year=""):
                 log.append("%s: 优酷连续 %d 集无弹幕，放弃本剧" % (title, zero_run))
                 break
             continue
+        if done == 0 and len(rows) < 30:
+            # 首集只有零星几条 = 这源是挂名条目（优酷的宝珠就是全剧 1 条），别当有数据写进仓
+            log.append("%s: 首集仅 %d 条，判该源无内容，换下一个源" % (title, len(rows)))
+            break
         zero_run = 0
         cmts = [{"p": "%.2f,1,16777215" % t, "m": c} for t, c, u in rows]
         xml, n = to_xml(cmts)
@@ -644,7 +672,7 @@ def fetch_one_mango(title, log, sl=None, year=""):
         eps = eps[:MAX_EP]
     log.append("%s: 芒果命中 %s（%d 集）" % (title, best["title"], len(eps)))
     st, sha = load_state()
-    st = ensure_room(st, log, len(eps) * EST_EP_BYTES)
+    st = ensure_room(st, log, len(eps) * EST_EP_BYTES, sl=sl)
     repo = st["active"]
     if not sl:
         sl = slug(title)
@@ -665,6 +693,10 @@ def fetch_one_mango(title, log, sl=None, year=""):
                 log.append("%s: 芒果连续 %d 集无弹幕，放弃" % (title, zero_run))
                 break
             continue
+        if done == 0 and len(rows) < 30:
+            # 首集只有零星几条 = 这源是挂名条目（优酷的宝珠就是全剧 1 条），别当有数据写进仓
+            log.append("%s: 首集仅 %d 条，判该源无内容，换下一个源" % (title, len(rows)))
+            break
         zero_run = 0
         cmts = [{"p": "%.2f,1,16777215" % t, "m": c} for t, c, u in rows]
         xml, n = to_xml(cmts)
@@ -725,7 +757,7 @@ def fetch_one_tencent(title, log, sl=None, year=""):
         eps = eps[:MAX_EP]
     log.append("%s: 腾讯命中 %s（%d 集）" % (title, best["title"], len(eps)))
     st, sha = load_state()
-    st = ensure_room(st, log, len(eps) * EST_EP_BYTES)
+    st = ensure_room(st, log, len(eps) * EST_EP_BYTES, sl=sl)
     repo = st["active"]
     if not sl:
         sl = slug(title)
@@ -746,6 +778,10 @@ def fetch_one_tencent(title, log, sl=None, year=""):
                 log.append("%s: 腾讯连续 %d 集无弹幕，放弃本剧" % (title, zero_run))
                 break
             continue
+        if done == 0 and len(rows) < 30:
+            # 首集只有零星几条 = 这源是挂名条目（优酷的宝珠就是全剧 1 条），别当有数据写进仓
+            log.append("%s: 首集仅 %d 条，判该源无内容，换下一个源" % (title, len(rows)))
+            break
         zero_run = 0
         cmts = [{"p": "%.2f,1,16777215" % t, "m": c} for t, c, u in rows]
         xml, n = to_xml(cmts)
@@ -812,7 +848,7 @@ def fetch_one_iqiyi(title, log, sl=None, year=""):
         eps = eps[:MAX_EP]
     log.append("%s: 爱奇艺命中 %s（%d 集）" % (title, best["title"], len(eps)))
     st, sha = load_state()
-    st = ensure_room(st, log, len(eps) * EST_EP_BYTES)
+    st = ensure_room(st, log, len(eps) * EST_EP_BYTES, sl=sl)
     repo = st["active"]
     if not sl:
         sl = slug(title)
@@ -833,6 +869,10 @@ def fetch_one_iqiyi(title, log, sl=None, year=""):
                 log.append("%s: 爱奇艺连续 %d 集无弹幕，放弃" % (title, zero_run))
                 break
             continue
+        if done == 0 and len(rows) < 30:
+            # 首集只有零星几条 = 这源是挂名条目（优酷的宝珠就是全剧 1 条），别当有数据写进仓
+            log.append("%s: 首集仅 %d 条，判该源无内容，换下一个源" % (title, len(rows)))
+            break
         zero_run = 0
         cmts = [{"p": "%.2f,1,16777215" % t, "m": c} for t, c, u in rows]
         xml, n = to_xml(cmts)
@@ -882,7 +922,7 @@ def fetch_one(title, log, sl=None, year="", eps=0):
     if MAX_EP > 0:
         nos = nos[:MAX_EP]
     st, sha = load_state()
-    st = ensure_room(st, log, len(nos) * EST_EP_BYTES)
+    st = ensure_room(st, log, len(nos) * EST_EP_BYTES, sl=sl)
     repo = st["active"]
     y = str(year or "").strip()
     y4 = y[:4] if re.match(r"^\d{4}", y) else ""
