@@ -396,10 +396,20 @@ def upd_index(title, real, sl, repo, year=""):
     if y and re.match(r"^\d{4}", y):
         keys.insert(0, "%s#%s" % (title.strip(), y[:4]))   # 同名不同版：按 剧名#年份 分开记
     for k in keys:
-        if k and k not in idx:
+        if not k:
+            continue
+        if k in idx:
+            # 旧条目指向分仓（xxx@dytv-0N）但那个仓其实没数据：本次数据已真实落地，就地纠正指向
+            if "@" in str(idx[k]) and idx[k] != val:
+                idx[k] = val
+        else:
             idx[k] = val
-    if title.strip() and title.strip() not in idx and not y:
-        idx[title.strip()] = val
+    t2 = title.strip()
+    if t2 and not y:
+        if t2 not in idx:
+            idx[t2] = val
+        elif "@" in str(idx[t2]) and idx[t2] != val:
+            idx[t2] = val
     if idx == before:
         return 200
     return write_json_file("index.json", idx, "index: " + title, sha)
