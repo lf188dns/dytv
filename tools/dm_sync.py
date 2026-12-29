@@ -760,12 +760,8 @@ def ntfy_candidates(log):
 
 
 def candidates(log):
-    out = [(x[0], None, x[1], x[2]) for x in ntfy_candidates(log)]
-    code, data = gh(REPO, "contents/queue")
-    if code == 200:
-        for it in data:
-            nm = urllib.parse.unquote(it["name"]).replace(".json", "")
-            out.append((nm, None, "", ""))
+    out = []
+    # 批量名单优先（热播 → 电视剧 → 电影）：频道上报容易被灌垃圾条目，放前面会把源站配额吃光
     code, data = gh(REPO, "contents/watch.txt")
     if code == 200 and data.get("content"):
         for line in base64.b64decode(data["content"]).decode("utf-8", "ignore").splitlines():
@@ -777,6 +773,13 @@ def candidates(log):
                     if w == "--slug" and i + 1 < len(parts):
                         hint = parts[i + 1]
                 out.append((parts[0], hint, "", ""))
+    code, data = gh(REPO, "contents/queue")
+    if code == 200:
+        for it in data:
+            nm = urllib.parse.unquote(it["name"]).replace(".json", "")
+            out.append((nm, None, "", ""))
+    # 频道上报最后，每轮最多 3 条
+    out += [(x[0], None, x[1], x[2]) for x in ntfy_candidates(log)][:3]
     seen, res = [], []
     for nm, hint, yr, ep in out:
         if nm not in seen:
