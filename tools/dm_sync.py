@@ -339,6 +339,13 @@ def load_state():
         st = {"active": REPO_NAME, "seq": 1, "used": 0, "limit_mb": LIMIT_MB,
               "repos": [{"no": 1, "name": REPO_NAME, "used": 0, "note": "第 01 号仓（勿删）"}]}
     st["limit_mb"] = LIMIT_MB
+    # 顶层 used 必须以 active 仓的记录为准：两边一旦脱节（例如被并发写覆盖），
+    # 会永远判“还有空间”而永不切仓，最后撞仓库上限才炸。每次加载都强制对齐。
+    _n = st.get("active", REPO_NAME)
+    for _it in st.get("repos", []):
+        if _it.get("name") == _n:
+            st["used"] = int(_it.get("used", 0))
+            break
     return st, sha
 
 
@@ -375,10 +382,19 @@ def rotate(st, log):
     return st
 
 
+def cur_used(st):
+    """当前 active 仓的已用量（以 repos[] 里的记录为准，顶层 used 只作兜底）"""
+    _n = st.get("active", REPO_NAME)
+    for _it in st.get("repos", []):
+        if _it.get("name") == _n:
+            return int(_it.get("used", 0))
+    return int(st.get("used", 0))
+
+
 def ensure_room(st, log, need):
     if st.get("exhausted"):
         return st
-    if st.get("used", 0) + need <= LIMIT_MB * 1024 * 1024:
+    if cur_used(st) + need <= LIMIT_MB * 1024 * 1024:
         return st
     st = rotate(st, log)
     return st
