@@ -31,4 +31,8 @@ jobs:
           DM_REFRESH_MAX: "6"
         run: |
           curl -sSL "https://raw.githubusercontent.com/lf188dns/dytv/main/tools/dm_sync.py?v=$(date +%s)" -o dm_sync.py
+          # 四平台直连抓取器必须一起落地，否则巡检/补数据会因模块缺失全部跳过
+          for f in yk_fetch mg_fetch tx_fetch iq_fetch; do
+            curl -sSL "https://raw.githubusercontent.com/lf188dns/dytv/main/tools/$f.py?v=$(date +%s)" -o $f.py
+          done
           python3 dm_sync.py
