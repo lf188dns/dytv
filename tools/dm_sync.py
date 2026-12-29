@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """腾讯云 SCF：抓弹幕 → 生成 XML → 提交进 GitHub 静态池仓库"""
-import base64, difflib, gzip, json, os, re, time, hashlib, urllib.parse, urllib.request, urllib.error
+import base64, difflib, gzip, json, os, re, sys, time, importlib, hashlib, urllib.parse, urllib.request, urllib.error
 
 DD = "https://dandan.wenjian.de/wenjian/api/v2"
 UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
@@ -371,6 +371,45 @@ def write_json_file(path, obj, msg, sha=None):
     return gh(REPO, "contents/" + urllib.parse.quote(path), "PUT", body)[0]
 
 
+
+# ---------------- 抓取器自愈加载 ----------------
+# 起班时四个抓取器是一起 curl 下来的，任何一个没落盘，那个平台就会整班缺席，
+# 而日志里只有一句“模块不可用”，很难发现。这里改成：用到时才取，本地没有就当场下载
+# （raw 主链路 → jsDelivr 备用），下完直接 import。一个平台取不到只影响它自己，其余照常轮询。
+_MOD_CACHE = {}
+_MOD_URLS = ("https://raw.githubusercontent.com/lf188dns/dytv/main/tools/%s.py",
+             "https://cdn.jsdelivr.net/gh/lf188dns/dytv@main/tools/%s.py")
+
+
+def load_mod(name):
+    """取一个抓取器模块：先 import 本地 → 失败就地下载并 import → 都不行返回 None。"""
+    if name in _MOD_CACHE:
+        return _MOD_CACHE[name]
+    d = os.path.dirname(os.path.abspath(__file__))
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    try:
+        m = importlib.import_module(name)
+        _MOD_CACHE[name] = m
+        return m
+    except Exception:
+        pass
+    for tpl in _MOD_URLS:
+        try:
+            src = urllib.request.urlopen(tpl % name, timeout=40).read()
+            if len(src) < 500:          # 空壳/错误页，不落盘
+                continue
+            with open(os.path.join(d, name + ".py"), "wb") as f:
+                f.write(src)
+            importlib.invalidate_caches()
+            m = importlib.import_module(name)
+            _MOD_CACHE[name] = m
+            return m
+        except Exception:
+            continue
+    return None
+
+
 # ---------------- 分仓（序号 + 自动新建） ----------------
 STATE_PATH = "repos.json"
 
@@ -558,14 +597,9 @@ def drama_uses_gz(repo, sl):
 def fetch_one_youku(title, log, sl=None, year=""):
     """优酷弹幕直连：匿名 token + 按分钟签名 POST，不需要登录 cookie。
     实测 2026-12-30：一集 1.6~1.8 万条，约 20 秒/集；写裸 .xml（客户端不认 .gz）。"""
-    try:
-        import sys as _sys
-        _d = os.path.dirname(os.path.abspath(__file__))
-        if _d not in _sys.path:
-            _sys.path.insert(0, _d)
-        import yk_fetch as YK
-    except Exception as e:
-        log.append("%s: 优酷模块不可用 %s" % (title, e))
+    YK = load_mod("yk_fetch")
+    if not YK:
+        log.append("%s: 优酷抓取器取不到（本地无、下载失败），跳过该源" % title)
         return 0, False
     try:
         cands = YK.search(title)
@@ -645,14 +679,9 @@ def fetch_one_youku(title, log, sl=None, year=""):
 def fetch_one_mango(title, log, sl=None, year=""):
     """芒果TV直连：aphone搜索 -> showlist分集 -> getctlbarrage取CDN -> 按分钟片拉。
     实测 2026-12-30：宝珠第1集 5346 条，约 17 秒/集。"""
-    try:
-        import sys as _sys
-        _d = os.path.dirname(os.path.abspath(__file__))
-        if _d not in _sys.path:
-            _sys.path.insert(0, _d)
-        import mg_fetch as MG
-    except Exception as e:
-        log.append("%s: 芒果模块不可用 %s" % (title, e))
+    MG = load_mod("mg_fetch")
+    if not MG:
+        log.append("%s: 芒果抓取器取不到（本地无、下载失败），跳过该源" % title)
         return 0, False
     try:
         cands = MG.search(title)
@@ -730,14 +759,9 @@ def fetch_one_mango(title, log, sl=None, year=""):
 def fetch_one_tencent(title, log, sl=None, year=""):
     """腾讯视频直连：搜索只留 playSites 含 qq 的自有版权（sdp 开头是聚合跳转页，没分集）。
     barrage/base 给分片索引，逐片 GET；实测 2026-12-30 繁花第1集 52063 条，约 58 秒/集。"""
-    try:
-        import sys as _sys
-        _d = os.path.dirname(os.path.abspath(__file__))
-        if _d not in _sys.path:
-            _sys.path.insert(0, _d)
-        import tx_fetch as TX
-    except Exception as e:
-        log.append("%s: 腾讯模块不可用 %s" % (title, e))
+    TX = load_mod("tx_fetch")
+    if not TX:
+        log.append("%s: 腾讯抓取器取不到（本地无、下载失败），跳过该源" % title)
         return 0, False
     try:
         cands = TX.search(title)
@@ -815,14 +839,9 @@ def fetch_one_tencent(title, log, sl=None, year=""):
 def fetch_one_iqiyi(title, log, sl=None, year=""):
     """爱奇艺直连：mesh搜linkId -> decode拿tvid -> baseinfo拿albumId -> avlistinfo分集 -> cmts分片(zlib)。
     实测 2026-12-30：莲花楼第1集 14007 条 8.8s、狂飙第1集 6410 条 5.1s。"""
-    try:
-        import sys as _sys
-        _d = os.path.dirname(os.path.abspath(__file__))
-        if _d not in _sys.path:
-            _sys.path.insert(0, _d)
-        import iq_fetch as IQ
-    except Exception as e:
-        log.append("%s: 爱奇艺模块不可用 %s" % (title, e))
+    IQ = load_mod("iq_fetch")
+    if not IQ:
+        log.append("%s: 爱奇艺抓取器取不到（本地无、下载失败），跳过该源" % title)
         return 0, False
     try:
         cands = IQ.search(title)
