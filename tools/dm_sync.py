@@ -79,10 +79,11 @@ class RateLimited(Exception):
 
 
 COOL_UNTIL = 0.0        # 源站 429 后全局冷却到这个时刻，期间不再发请求（越撞越狠）
+HITS = 0                # 本轮连续 429 次数：冷却按 2/4/8/16/30 分钟递增，成功一次即归零
 
 
 def get(url, timeout=25, tries=2):
-    global COOL_UNTIL
+    global COOL_UNTIL, HITS
     if time.time() < COOL_UNTIL:
         raise RateLimited("源冷却中")
     last = None
@@ -90,12 +91,15 @@ def get(url, timeout=25, tries=2):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=timeout) as r:
+                HITS = 0
                 return json.loads(r.read().decode("utf-8", "ignore"))
         except urllib.error.HTTPError as e:
             last = e
             if e.code == 429:
-                COOL_UNTIL = max(COOL_UNTIL, time.time() + 120)
-                raise RateLimited("429 限流")
+                HITS += 1
+                wait = min(120 * (2 ** min(HITS - 1, 4)), 1800)
+                COOL_UNTIL = max(COOL_UNTIL, time.time() + wait)
+                raise RateLimited("429 限流，冷却 %d 秒" % wait)
             time.sleep(2)
         except Exception as e:
             last = e; time.sleep(1)
@@ -1020,9 +1024,10 @@ def main(event, context):
             continue
         if WATCH and defer and all(defer.get(c[0], 0) > time.time()
                                    for c in candidates(log) if c[0] not in seen):
-            log.append("暂时没有可做的剧（都在限流挂起），歇 60 秒再看")
+            nap = max(60, min(int(COOL_UNTIL - time.time()) + 5, 600))
+            log.append("暂时没有可做的剧（源限流挂起中），歇 %d 秒" % nap)
             write_log(log)
-            time.sleep(60)
+            time.sleep(nap)
             continue
         # 空闲滚动巡检：没有新剧可抓时，每 30 分钟补一次缺口（不用干等下一轮）
         if WATCH and time.time() < end - 300 and time.time() - last_audit >= 1800:
