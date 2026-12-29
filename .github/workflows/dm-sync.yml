@@ -24,7 +24,7 @@ jobs:
           DM_POLL: "45"
           DM_MAX_EP: "0"
           DM_MAX_CMT: "20000"
-          DM_LIMIT_MB: "700"
+          DM_LIMIT_MB: "950"
           DM_DENS: "8"
           DM_REFRESH_MIN: "48"
           DM_REFRESH_MAX: "6"
