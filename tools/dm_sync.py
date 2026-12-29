@@ -400,17 +400,18 @@ def save_state(st, sha, msg="chore: 更新分仓状态"):
 
 
 def rotate(st, log):
-    """当前仓装不下了：切到下一个【预建】的带序号仓 dytv-02、dytv-03…
-    预建仓已批量建好（dytv-02 ~ dytv-20，共 20 个仓 ≈ 14GB），运行时不需要建仓权限；
-    但跨仓写必须靠 DM_PAT（Actions 内置 token 只限本仓），否则写别仓一律 403。
-    全部用尽时只在日志里告警，绝不中断整轮任务。"""
+    """当前仓装不下了：切到下一个带序号仓 dytv-02、dytv-03…
+    预建的先用；探测到 404 就【自动建仓】（POST /user/repos），仓号可以一直往后长。
+    跨仓写必须靠 DM_PAT（Actions 内置 token 只限本仓），否则写别仓一律 403。
+    全部失败时只在日志里告警，绝不中断整轮任务。"""
     cur = int(st.get("seq", 1))
     if not pat():
         log.append("!! 没有跨仓写权限（DM_PAT 未配），先不切仓，继续写 %s；配好权限后自动恢复"
                    % st.get("active"))
         return st
-    for n in range(cur + 1, cur + 21):
-        name = "%s-%02d" % (REPO_NAME if "-" not in REPO_NAME else REPO_NAME.split("-")[0], n)
+    base = REPO_NAME if "-" not in REPO_NAME else REPO_NAME.split("-")[0]
+    for n in range(cur + 1, cur + 101):
+        name = "%s-%02d" % (base, n)
         code, _ = api("https://api.github.com/repos/%s/%s" % (OWNER, name), tok=(pat() or TOKEN))
         if code == 200:
             st["seq"] = n
@@ -418,11 +419,26 @@ def rotate(st, log):
             st["used"] = 0
             st.setdefault("repos", []).append({"no": n, "name": name, "used": 0,
                                               "note": "第 %02d 号仓（勿删）" % n})
-            log.append("++ 已切到第 %02d 号预建仓 %s（请勿删除）" % (n, name))
+            log.append("++ 已切到第 %02d 号仓 %s（请勿删除）" % (n, name))
             return st
-        if code != 404:
-            log.append("!! 探测 %s 失败 HTTP %s，找下一个" % (name, code))
-    log.append("!! 第 %02d 号起没有可用的预建仓了，继续写入 %s（容量告急需新增仓库）"
+        if code == 404:
+            c2, d2 = api("https://api.github.com/user/repos", "POST",
+                         {"name": name, "private": False, "auto_init": False,
+                          "description": "弹幕静态池 第 %02d 号仓（勿删）" % n},
+                         tok=(pat() or TOKEN))
+            if c2 in (200, 201):
+                time.sleep(2)
+                st["seq"] = n
+                st["active"] = name
+                st["used"] = 0
+                st.setdefault("repos", []).append({"no": n, "name": name, "used": 0,
+                                                  "note": "第 %02d 号仓（自动建，勿删）" % n})
+                log.append("++ 自动建仓并切入第 %02d 号仓 %s（勿删）" % (n, name))
+                return st
+            log.append("!! 建仓 %s 失败 HTTP %s %s，试下一个" % (name, c2, (d2.get("message") or "")[:40]))
+            continue
+        log.append("!! 探测 %s 失败 HTTP %s，找下一个" % (name, code))
+    log.append("!! 第 %02d 号起 100 个仓位都试过了，继续写入 %s（容量告急需查建仓权限）"
                % (cur + 1, st.get("active")))
     st["exhausted"] = True
     return st
