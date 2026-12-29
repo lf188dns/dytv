@@ -1069,8 +1069,10 @@ def audit(log, cap=None):
             log.append("巡检：%s 定位异常 %s，跳过" % (title, e))
             continue
         if not hit:
-            if bad:
-                log.append("巡检：%s(%s@%s) 有空壳但源上找不到，跳过" % (title, sl, repo))
+            log.append("巡检：%s(%s@%s) 聚合无此剧，转四平台直连" % (title, sl, repo))
+            _dn, _ = fetch_one_direct(title, log, sl=sl, year=year)
+            if _dn:
+                fixed += _dn
             continue
         real, eps = hit
         miss = set(no for no in eps if no not in d)          # 源上有、仓里根本没有的集
@@ -1083,6 +1085,19 @@ def audit(log, cap=None):
             continue
         log.append("巡检：%s(%s@%s) 空壳 %d 集 / 缺失 %d 集 → 待补 %s"
                    % (title, sl, repo, len(bad), len(miss), todo[:10]))
+        # 聚合能解析不等于聚合有弹幕（宝珠这种就是）：先用首集探一下，0 条就整部交给四平台直连
+        if todo[0] in eps:
+            try:
+                _d0 = get(DD + "/comment/%s?withRelated=true&chConvert=0" % eps[todo[0]])
+                _n0 = len(_d0.get("comments") or [])
+            except Exception:
+                _n0 = -1
+            if _n0 <= 0:
+                log.append("巡检：%s 聚合首集 %d 条，转四平台直连补" % (title, _n0))
+                _dn, _ = fetch_one_direct(title, log, sl=sl, year=year)
+                if _dn:
+                    fixed += _dn
+                    continue
         for no in todo:
             if fixed >= cap:
                 break
