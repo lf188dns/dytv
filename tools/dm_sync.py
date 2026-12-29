@@ -932,10 +932,19 @@ def fetch_one_direct(title, log, sl=None, year=""):
 
 
 def fetch_one(title, log, sl=None, year="", eps=0):
+    # 直连优先：聚合（弹弹play）按 IP 限流，队列几百部挨个先问它必然被限——
+    # 之前整批“源冷却中”就是这么来的。四平台先试，都不行才回退聚合。
+    try:
+        _dn, _dok = fetch_one_direct(title, log, sl=sl, year=year)
+    except Exception as e:
+        log.append("%s: 直连异常 %s，改走聚合" % (title, e))
+        _dn, _dok = 0, False
+    if _dok and _dn > 0:
+        return _dn, True
     hit = resolve(title, year, eps, probe=eps, log=log)
     if not hit:
-        log.append("%s: 弹弹play 无此剧，转直连源" % title)
-        return fetch_one_direct(title, log, sl=sl, year=year)
+        log.append("%s: 四平台直连与聚合都没有此剧" % title)
+        return 0, False
     real, eps = hit
     nos = sorted(eps)
     if MAX_EP > 0:
