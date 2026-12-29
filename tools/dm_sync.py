@@ -155,28 +155,51 @@ def _year_of(a):
     return int(m.group(1)) if m else 0
 
 
-def resolve(title, year="", eps=0):
+def _eps_of(a):
+    """取某条源候选的集号->episodeId 映射（先导/预告/花絮不进正片编号）"""
+    raw = get(DD + "/bangumi/%s" % a["animeId"])
+    b = raw.get("bangumi") or raw
+    eps = {}
+    for e in (b.get("episodes") or []):
+        ttl = str(e.get("episodeTitle") or "")
+        if any(bad in ttl for bad in ("先导", "预告", "花絮", "片花", "彩蛋")):
+            continue
+        no = 0
+        mm = re.search(r"第\s*(\d+)\s*集", ttl)
+        if mm:
+            no = int(mm.group(1))
+        if no <= 0:
+            try:
+                no = int(str(e.get("episodeNumber", "")).strip())
+            except ValueError:
+                continue
+        if no > 0:
+            eps[no] = e.get("episodeId")
+    return eps
+
+
+def resolve(title, year="", eps=0, probe=0, log=None):
+    """按名字模糊匹配源条目。同名多候选时**不硬过滤**：默认取评分第一，
+       若给了 probe（用户正在看的集号）且第一候选抓不到真弹幕，就按分数顺序试下一个候选，
+       用“真的能抓到数据”来选。全部抓不到时仍退回第一名，不因为严格而丢剧。"""
     res = get(DD + "/search/anime?keyword=" + urllib.parse.quote(title))
     animes = res.get("animes") or []
     if not animes:
         return None
     want = norm(title)
-    best = None
+    scored = []
     for a in animes:
         n = clean(a.get("animeTitle"))
         if not n:
             continue
-        # 相似度 + 前缀加成，明确排斥“特别版/剧场版”这类衍生（除非剧名自带）
         score = difflib.SequenceMatcher(None, want, n).ratio()
         if n.startswith(want) or want.startswith(n):
             score += 0.15
         for bad in ("特别版", "剧场版", "花絮", "预告"):
             if bad in n and bad not in want:
                 score -= 0.4
-        # 季数要一致：剧名没写“第X季”就不要选带“第X季”的
         if ("季" in n) and ("季" not in want):
             score -= 0.25
-        # 同名不同版（真人/动漫、不同年份）：用年份 + 集数把候选分开
         try:
             wy = int(str(year).strip()[:4]) if str(year).strip() else 0
         except ValueError:
@@ -199,33 +222,42 @@ def resolve(title, year="", eps=0):
                 score += 0.10
             elif dd > max(10, int(want_eps * 0.25)):
                 score -= 0.20
-        if best is None or score > best[0]:
-            best = (score, a)
-    if best is None or best[0] < 0.45:
+        scored.append((score, a))
+    if not scored:
         return None
-    a = best[1]
-    raw = get(DD + "/bangumi/%s" % a["animeId"])
-    b = raw.get("bangumi") or raw
-    eps = {}
-    for e in (b.get("episodes") or []):
-        # 先导片/预告/花絮不进正片编号，否则整部剧集号会错位（尚公主就是被先导片顶掉第1集）
-        ttl = str(e.get("episodeTitle") or "")
-        if any(bad in ttl for bad in ("先导", "预告", "花絮", "片花", "彩蛋")):
-            continue
-        no = 0
-        mm = re.search(r"第\s*(\d+)\s*集", ttl)
-        if mm:
-            no = int(mm.group(1))
-        if no <= 0:
+    scored.sort(key=lambda x: -x[0])
+    if scored[0][0] < 0.45:
+        return None
+    cands = [a for sc, a in scored[:3] if sc >= 0.45]
+    pick = cands[0]
+    try:
+        pno = int(str(probe).strip())
+    except (TypeError, ValueError):
+        pno = 0
+    if pno > 0 and len(cands) > 1:
+        for a in cands:
             try:
-                no = int(str(e.get("episodeNumber", "")).strip())
-            except ValueError:
+                ep = _eps_of(a)
+            except Exception:
                 continue
-        if no > 0:
-            eps[no] = e.get("episodeId")
-    if not eps:
+            eid = ep.get(pno) if pno in ep else (ep.get(min(ep)) if ep else None)
+            if not eid:
+                continue
+            try:
+                cdd = get(DD + "/comment/%s?withRelated=true&chConvert=0" % eid)
+                _cx, cn = to_xml(cdd.get("comments") or [])
+            except Exception:
+                continue
+            if cn >= 30:
+                if a is not pick and log is not None:
+                    log.append("选源：%s 按名字第一候选无弹幕，改用“%s”（第%d集 %d 条）"
+                               % (title, clean(a.get("animeTitle")), pno, cn))
+                pick = a
+                break
+    eps_map = _eps_of(pick)
+    if not eps_map:
         return None
-    return a["animeTitle"], eps
+    return pick["animeTitle"], eps_map
 
 
 
@@ -472,7 +504,7 @@ def drama_uses_gz(repo, sl):
 
 
 def fetch_one(title, log, sl=None, year="", eps=0):
-    hit = resolve(title, year, eps)
+    hit = resolve(title, year, eps, probe=eps, log=log)
     if not hit:
         log.append("%s: 上游无此剧" % title)
         return 0, False
@@ -662,6 +694,10 @@ def ntfy_candidates(log):
     except Exception as e:
         log.append("ntfy 读取失败 %s" % e)
         return out
+    dead_seen, _dsha = read_json_file("dead_seen.json", {})
+    dead_seen = dead_seen if isinstance(dead_seen, dict) else {}
+    dead_changed = False
+    tnow = time.time()
     for line in body.splitlines():
         line = line.strip()
         if not line:
@@ -674,13 +710,32 @@ def ntfy_candidates(log):
             continue
         nm = (m.get("message") or "").strip()
         parts = nm.split("\t")
-        name = parts[0].strip()
-        yr = parts[1].strip() if len(parts) > 1 else ""
-        ep = parts[2].strip() if len(parts) > 2 else ""
+        tag = (parts[0].strip().upper() if parts else "")
+        if tag in ("POOL", "IDX", "DEAD"):
+            name = parts[1].strip() if len(parts) > 1 else ""
+            yr = parts[2].strip() if len(parts) > 2 else ""
+            ep = parts[3].strip() if len(parts) > 3 else ""
+        else:
+            tag = "POOL"
+            name = parts[0].strip()
+            yr = parts[1].strip() if len(parts) > 1 else ""
+            ep = parts[2].strip() if len(parts) > 2 else ""
+        if tag == "DEAD":
+            # DEAD 的载荷是“首集URL”，不是剧名；不去当剧名重试，记 7 天已读避免每轮空转
+            h = hashlib.md5(nm.encode()).hexdigest()[:16]
+            if tnow - float(dead_seen.get(h, 0) or 0) > 7 * 86400:
+                dead_seen[h] = tnow
+                dead_changed = True
+            continue
         if 1 < len(name) <= 40:
             item = (name, yr, ep)
             if item not in out:
                 out.append(item)     # ntfy 按时间正序 → 先上报先处理（FIFO 排队）
+    if dead_changed:
+        try:
+            write_json_file("dead_seen.json", dead_seen, "dm: DEAD 已读标记")
+        except Exception:
+            pass
     if out:
         log.append("频道待处理 %d 部: %s" % (len(out), ", ".join(x[0] for x in out[:6])))
     return out
