@@ -275,7 +275,7 @@ def resolve(title, year="", eps=0, probe=0, log=None):
 REPO = os.environ.get("DM_REPO", "lf188dns/dytv")      # 01 号仓（索引、日志、状态都放这）
 OWNER = REPO.split("/")[0]
 REPO_NAME = REPO.split("/")[1]
-TOKEN = os.environ.get("GITHUB_TOKEN", "")             # Actions 自带，读写本仓够用
+TOKEN = os.environ.get("GITHUB_TOKEN", "") or os.environ.get("DM_PAT", "").strip()  # Actions 自带；本机跑用 DM_PAT 兜底
 PAT_ENV = os.environ.get("DM_PAT", "").strip()        # 读写分仓 / 建新仓 / 自续跑 必须
 LIMIT_MB = int(os.environ.get("DM_LIMIT_MB", "700"))   # 单仓软上限，满了自动开下一个仓
 MAX_CMT = int(os.environ.get("DM_MAX_CMT", "12000"))
@@ -1228,6 +1228,13 @@ def audit(log, cap=None):
         except Exception:
             continue
         bad = set(no for no, b in d.items() if b < AUDIT_BAD)
+        # 顺序按用户定的：先四平台直连，聚合只兜底。
+        # 聚合（弹弹play）按访问 IP 限流，全库几百部都先问它既会被限流也拖慢；而且它能解析不代表有弹幕（宝珠就是 0 条）。
+        if not d or bad:
+            _dn, _ = fetch_one_direct(title, log, sl=sl, year=year)
+            if _dn:
+                fixed += _dn
+                continue
         try:
             hit = resolve(title, year, 0)
         except RateLimited:
@@ -1237,10 +1244,7 @@ def audit(log, cap=None):
             log.append("巡检：%s 定位异常 %s，跳过" % (title, e))
             continue
         if not hit:
-            log.append("巡检：%s(%s@%s) 聚合无此剧，转四平台直连" % (title, sl, repo))
-            _dn, _ = fetch_one_direct(title, log, sl=sl, year=year)
-            if _dn:
-                fixed += _dn
+            log.append("巡检：%s(%s@%s) 直连与聚合都没有此剧，跳过" % (title, sl, repo))
             continue
         real, eps = hit
         miss = set(no for no in eps if no not in d)          # 源上有、仓里根本没有的集
@@ -1253,7 +1257,7 @@ def audit(log, cap=None):
             continue
         log.append("巡检：%s(%s@%s) 空壳 %d 集 / 缺失 %d 集 → 待补 %s"
                    % (title, sl, repo, len(bad), len(miss), todo[:10]))
-        # 聚合能解析不等于聚合有弹幕（宝珠这种就是）：先用首集探一下，0 条就整部交给四平台直连
+        # 聚合能解析不等于聚合有弹幕：先用首集探一下，0 条就整部交给四平台直连
         if todo[0] in eps:
             try:
                 _d0 = get(DD + "/comment/%s?withRelated=true&chConvert=0" % eps[todo[0]])
