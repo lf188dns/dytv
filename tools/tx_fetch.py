@@ -89,7 +89,7 @@ def danmu_one(vid):
     rows.sort()
     return rows
 
-_BADWORD = re.compile(r"原型|花絮|预告|片段|纯享|解说|盘点|合集|速看|混剪|幕后|特辑|彩蛋|名场面|影评|彩排|见面会|发布会|探班|高光|精彩|reaction")
+_BADWORD = re.compile(r"原型|花絮|预告|片段|纯享|解说|盘点|合集|速看|混剪|幕后|特辑|彩蛋|名场面|影评|彩排|见面会|发布会|探班|高光|精彩|reaction|深度解读|剧情揭秘|揭秘|解读|解析|大结局|分集|速览|cut|混剪")
 
 
 def _norm(x):
@@ -123,7 +123,12 @@ def rank(kw, cands, year=None):
             if cy == year:
                 s += 4
             elif cy:
-                s -= 3
+                # 同名不同版最常见：年份差 2 年以上直接判死，避免拿 2014 版顶 2025 版
+                try:
+                    _d = abs(int(cy) - int(year))
+                except Exception:
+                    _d = 1
+                s -= 20 if _d >= 2 else 6
         ty = c.get("type") or ""
         if "电视剧" in ty or "动漫" in ty or "网剧" in ty or "短剧" in ty:
             s += 2
