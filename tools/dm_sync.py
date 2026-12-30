@@ -5,6 +5,8 @@ import base64, difflib, gzip, json, os, re, sys, time, importlib, hashlib, urlli
 DD = "https://dandan.wenjian.de/wenjian/api/v2"
 UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
 SIZE = 26
+HINT_COLOR = 16738740      # 开场提示：亮粉
+HINT_COLOR2 = 16776960     # 开场第二句：暖金
 WHITE = (255, 255, 255)      # #DCDCDC 近白（电影天堂的白不是纯白）
 PALETTE = [
     (203, 131, 131),   # 砖红  #CB8383（原有提亮）
@@ -186,6 +188,12 @@ def to_xml(cmts):
         txt2 = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         body.append((t2, '<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t2, mode, SIZE, pick(txt2, t2), txt2)))
         n += 1
+    # 开场萌提示：第一条真实弹幕（最早 2.17 秒）之前先滚两条，报出本集弹幕总数
+    if n > 0:
+        body.append((0.55, '<d p="0.55,1,%d,%d,0,0,0,0">萌心预警：共有 %d 条弹幕正在向你飞奔而来</d>'
+                            % (SIZE, HINT_COLOR, n)))
+        body.append((1.35, '<d p="1.35,1,%d,%d,0,0,0,0">抱紧小电视，准备被萌到啦</d>'
+                            % (SIZE, HINT_COLOR2)))
     body.sort(key=lambda z: z[0])
     out.extend([b for _, b in body])
     out.append("</i>")
