@@ -1,7 +1,7 @@
 {
- "active": "dytv",
+ "active": "dytv-02",
  "seq": 2,
- "used": 731176327,
+ "used": 13265269,
  "limit_mb": 950,
  "repos": [
   {
@@ -13,13 +13,13 @@
   {
    "no": 2,
    "name": "dytv-02",
-   "used": 11958462,
+   "used": 13265269,
    "note": "第 02 号仓（勿删）"
   },
   {
    "no": 2,
    "name": "dytv-02",
-   "used": 266,
+   "used": 1307073,
    "note": "第 02 号仓（勿删）"
   }
  ]
