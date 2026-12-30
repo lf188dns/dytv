@@ -6,9 +6,9 @@ DD = "https://dandan.wenjian.de/wenjian/api/v2"
 UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
 SIZE = 26
 # ---- 开场提示：参数全部来自同目录 hint.conf，改配置 + 跑 apply_hint.py 即全库生效 ----
-HINT_DEFAULT = dict(ver="1", mode=5, count=5, groups=4, gap=0.50, step=0.02, size=36, start=0.60,
+HINT_DEFAULT = dict(ver="6", mode=1, count=5, groups=1, gap=1.20, step=0.20, size=36, start=0.60,
                     text="萌心预警：共 %d 条弹幕正在向你飞奔而来",
-                    color="palette", silent=6.2)
+                    color="palette", silent=6.1)  # 定稿：单批5条并排滚动、滚一轮、留空档再上正文
 
 
 def _load_hint():
