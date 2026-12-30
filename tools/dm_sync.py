@@ -153,6 +153,7 @@ def to_xml(cmts):
     uh = {}                  # 片头独立槽位表
     zero_i = 0
     n = 0
+    body = []                # (t2, 行)：0 秒那批会被摊到 2~20 秒，必须最后统一按时间排，避免时间轴倒挂
     for t, mode, color, txt in rows:
         t2 = t
         if t2 < 0.3:
@@ -183,8 +184,10 @@ def to_xml(cmts):
                 used[i] = 1
                 t2 = i * slot + slot * 0.5
         txt2 = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t2, mode, SIZE, pick(txt2, t2), txt2))
+        body.append((t2, '<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t2, mode, SIZE, pick(txt2, t2), txt2)))
         n += 1
+    body.sort(key=lambda z: z[0])
+    out.extend([b for _, b in body])
     out.append("</i>")
     return "".join(out), n
 
