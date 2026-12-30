@@ -1295,8 +1295,15 @@ def candidates(log):
                         hint = parts[i + 1]
                 tail.append((parts[0], hint, "", ""))
     _cold = load_coldlist()
-    _hot = [x for x in tail if x[0] not in _cold]
-    _low = [x for x in tail if x[0] in _cold]
+    # priority.txt 点名的剧排到批量名单最前（即使它被划冷门也提前）
+    _pr = []
+    pc, pd = gh(REPO, "contents/priority.txt")
+    if pc == 200 and pd.get("content"):
+        _pr = [l.strip() for l in base64.b64decode(pd["content"]).decode("utf-8", "ignore").splitlines()
+               if l.strip() and not l.strip().startswith("#")]
+    _hot = [x for x in tail if x[0] not in _cold or x[0] in _pr]
+    _low = [x for x in tail if x[0] in _cold and x[0] not in _pr]
+    _hot.sort(key=lambda x: 0 if x[0] in _pr else 1)
     out = head + _hot + _low
     # （上报与工单已在最前面处理，这里不再重复）
     seen, res = [], []
