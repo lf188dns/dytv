@@ -374,8 +374,37 @@ def write_json_file(path, obj, msg, sha=None):
 
 
 
+COLD = set()            # 冷门名单：欧美剧 / 日韩剧（电影与华语剧不算）
+_COLD_AT = 0.0
+COLD_MAX = int(os.environ.get("DM_COLD_MAX", "3"))   # 每轮最多跑几部冷门剧
+REPORTED = set()        # 本轮已识别为“有人上报”的剧名，避免重复打 API
+
+
+def load_coldlist():
+    """拉 coldlist.txt（欧美剧/日韩剧）。冷门剧直连无源就不再进聚合，把配额让给国产热门剧。"""
+    global COLD, _COLD_AT
+    if COLD and time.time() - _COLD_AT < 3600:
+        return COLD
+    try:
+        code, data = gh(REPO, "contents/coldlist.txt")
+        if code == 200 and data.get("content"):
+            txt = base64.b64decode(data["content"]).decode("utf-8", "ignore")
+            COLD = set(x.strip() for x in txt.splitlines()
+                       if x.strip() and not x.strip().startswith("#"))
+            _COLD_AT = time.time()
+    except Exception:
+        pass
+    return COLD
+
+
+def is_cold(title):
+    return title in load_coldlist()
+
+
 def is_reported(title):
     """这部是不是有人上报过（queue/ 里有同名工单）。上报的动漫照抓，没上报的动漫跳过。"""
+    if title in REPORTED:
+        return True
     try:
         code, _ = gh(REPO, "contents/" + urllib.parse.quote("queue/%s.json" % title))
         return code == 200
@@ -974,6 +1003,9 @@ def fetch_one(title, log, sl=None, year="", eps=0):
         _dn, _dok = 0, False
     if _dok and _dn > 0:
         return _dn, True
+    if is_cold(title) and title not in REPORTED:
+        log.append("%s 冷门剧（欧美/日韩）直连无源，跳过聚合，配额留给国产热门剧" % title)
+        return 0, False
     hit = resolve(title, year, eps, probe=eps, log=log)
     if not hit:
         log.append("%s: 四平台直连与聚合都没有此剧" % title)
@@ -1233,10 +1265,13 @@ def candidates(log):
     global CAND_CACHE, CAND_AT
     if CAND_CACHE and time.time() - CAND_AT < 60:
         return CAND_CACHE          # 60 秒内复用，别每轮都去打频道和仓库
-    out = []
+    head = []
     # 上报插最前（每轮最多 3 条）：批量名单动辄上千行，排在后头上报的剧要等好几天才轮到
     try:
-        out += [(x[0], None, x[1], x[2]) for x in ntfy_candidates(log)][:3]
+        _up = [(x[0], None, x[1], x[2]) for x in ntfy_candidates(log)][:3]
+        head += _up
+        for x in _up:
+            REPORTED.add(x[0])
     except Exception:
         pass
     # 客户端上报工单（queue/）也排最前：原来它在 watch.txt 后面，队列上千行时根本轮不到
@@ -1244,8 +1279,10 @@ def candidates(log):
     if code == 200:
         for it in data:
             nm = urllib.parse.unquote(it["name"]).replace(".json", "")
-            out.append((nm, None, "", ""))
-    # 批量名单（热播 → 电视剧 → 电影）
+            head.append((nm, None, "", ""))
+            REPORTED.add(nm)
+    # 批量名单：华语剧/电影在前，欧美剧/日韩剧这类冷门排到最后
+    tail = []
     code, data = gh(REPO, "contents/watch.txt")
     if code == 200 and data.get("content"):
         for line in base64.b64decode(data["content"]).decode("utf-8", "ignore").splitlines():
@@ -1256,7 +1293,11 @@ def candidates(log):
                 for i, w in enumerate(parts):
                     if w == "--slug" and i + 1 < len(parts):
                         hint = parts[i + 1]
-                out.append((parts[0], hint, "", ""))
+                tail.append((parts[0], hint, "", ""))
+    _cold = load_coldlist()
+    _hot = [x for x in tail if x[0] not in _cold]
+    _low = [x for x in tail if x[0] in _cold]
+    out = head + _hot + _low
     # （上报与工单已在最前面处理，这里不再重复）
     seen, res = [], []
     for nm, hint, yr, ep in out:
@@ -1500,10 +1541,12 @@ def main(event, context):
     defer = {}          # 剧名 -> 解禁时间（源限流时先挂起，去干别的）
     total = 0
     processed = 0
+    cold_hit = 0        # 本轮已跑冷门剧数量，超配额就不再跑冷门
     while True:
         now = time.time()
         todo = [c for c in candidates(log)
-                if c[0] not in seen and defer.get(c[0], 0) <= now]
+                if c[0] not in seen and defer.get(c[0], 0) <= now
+                and not (c[0] in COLD and c[0] not in REPORTED and cold_hit >= COLD_MAX)]
         if todo:
             t, hint, tyear, tep = todo[0]
             try:
@@ -1519,6 +1562,8 @@ def main(event, context):
             seen.add(t)
             total += n
             processed += 1
+            if t in COLD and t not in REPORTED:
+                cold_hit += 1
             _qp = "queue/%s.json" % t
             _qc, _qd = gh(REPO, "contents/" + urllib.parse.quote(_qp))
             if ok and n > 0:
