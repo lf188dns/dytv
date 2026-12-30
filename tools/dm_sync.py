@@ -6,7 +6,7 @@ DD = "https://dandan.wenjian.de/wenjian/api/v2"
 UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
 SIZE = 26
 HINT_SIZE = 36             # 开场提示字号：比正文 26 大一档，开场没有同屏拥挤，不会抖
-HINT_END = 3.4             # 开场静默到 3.4 秒：9 条提示全部排在首条真实弹幕之前
+HINT_END = 6.2             # 开场静默到 6.2 秒：让 4 组提示铺满，正文弹幕不抢顶部行
 WHITE = (255, 255, 255)      # #DCDCDC 近白（电影天堂的白不是纯白）
 PALETTE = [
     (203, 131, 131),   # 砖红  #CB8383（原有提亮）
@@ -188,14 +188,15 @@ def to_xml(cmts):
         txt2 = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         body.append((t2, '<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t2, mode, SIZE, pick(txt2, t2), txt2)))
         n += 1
-    # 开场萌提示：同一句话连发 5 条。客户端顶部只给 3 行时，前 3 条也足够看到；
-    # 行数宽裕时 5 条一起铺开，密度高，不会被后续弹幕挤掉。
+    # 开场萌提示：同一句话连发 5 条 × 4 组（每半秒补一组）。
+    # 固定弹幕每批只挂三四秒，靠连续刷新让这句话整段挂到六秒左右，看得清。
     # mode=5 顶部固定（水平天然居中）+ 常规位置，颜色复用 pick() 与正文同一套调色板。
     if n > 0:
         hx = "萌心预警：共 %d 条弹幕正在向你飞奔而来" % n
-        for i in range(5):
-            ht = 0.60 + i * 0.02
-            body.append((ht, '<d p="%.2f,5,%d,%d,0,0,0,0">%s</d>' % (ht, HINT_SIZE, pick(hx, ht), hx)))
+        for g in range(4):
+            for i in range(5):
+                ht = 0.60 + g * 0.50 + i * 0.02
+                body.append((ht, '<d p="%.2f,5,%d,%d,0,0,0,0">%s</d>' % (ht, HINT_SIZE, pick(hx, ht), hx)))
     body.sort(key=lambda z: z[0])
     out.extend([b for _, b in body])
     out.append("</i>")
