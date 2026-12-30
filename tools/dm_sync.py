@@ -188,18 +188,29 @@ def to_xml(cmts):
         txt2 = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         body.append((t2, '<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t2, mode, SIZE, pick(txt2, t2), txt2)))
         n += 1
-    # 开场萌提示：三组、每组 3 条（共 9 条）。用 mode=5 顶部固定——它水平方向天然居中，
-    # 再垫 9 条空白固定弹幕把整块往下压到画面中部，看起来就是屏幕正中间一大片提示；
-    # 固定不动、停留数秒，比滚动更容易看清。颜色复用 pick()，与正文同一套调色板。
+    # 开场萌提示：三组、每组 3 条（共 9 条），全部 mode=5（顶部固定 → 水平居中、不滚动）。
+    # 行距：每两条提示之间垫一行空白固定弹幕，把间距拉开一格，不贴着；
+    # 顶部再垫 PAD 条空白，把整块从画面顶部压到中部。
+    # 颜色复用 pick()，与正文弹幕同一套调色板；字号比正文大一档。
     if n > 0:
-        for _i in range(9):
-            body.append((0.10, '<d p="0.10,5,%d,%d,0,0,0,0"> </d>' % (HINT_SIZE, WHITE_INT)))
-        groups = [(0.90, "萌心预警来啦"),
-                  (1.80, "共有 %d 条弹幕正在向你飞奔而来" % n),
-                  (2.70, "抱紧小电视，准备被萌到啦")]
-        for base_t, hx in groups:
-            for k in range(3):
-                ht = base_t + k * 0.04
+        HINT_PAD = 2
+        seq = [None] * HINT_PAD
+        gs = ["萌心预警来啦",
+              "共有 %d 条弹幕正在向你飞奔而来" % n,
+              "抱紧小电视，准备被萌到啦"]
+        flat = []
+        for g in gs:
+            flat += [g, g, g]
+        for i, hx in enumerate(flat):
+            seq.append(hx)
+            if i < len(flat) - 1:
+                seq.append(None)          # 行间空一格，拉开行距
+        t0 = 0.60
+        for i, hx in enumerate(seq):
+            ht = t0 + i * 0.02
+            if hx is None:
+                body.append((ht, '<d p="%.2f,5,%d,%d,0,0,0,0"> </d>' % (ht, HINT_SIZE, WHITE_INT)))
+            else:
                 body.append((ht, '<d p="%.2f,5,%d,%d,0,0,0,0">%s</d>' % (ht, HINT_SIZE, pick(hx, ht), hx)))
     body.sort(key=lambda z: z[0])
     out.extend([b for _, b in body])
