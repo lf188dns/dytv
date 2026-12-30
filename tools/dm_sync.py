@@ -189,12 +189,13 @@ def to_xml(cmts):
         txt2 = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         body.append((t2, '<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t2, mode, SIZE, pick(txt2, t2), txt2)))
         n += 1
-    # 开场萌提示：首条真实弹幕最早 2.17 秒，三条提示全部排在它之前，这段屏幕只有提示不会被挤
+    # 开场萌提示：和正文弹幕走同一套取色（45% 白 + 电影天堂柔和调色板），不再手工指定颜色，
+    # 否则纯粉/纯金这种高饱和色在灰调弹幕里像外来户
     if n > 0:
-        for ht, hc, hx in ((0.90, HINT_COLOR, "萌心预警来啦"),
-                           (1.35, HINT_COLOR2, "共有 %d 条弹幕正在向你飞奔而来" % n),
-                           (1.80, HINT_COLOR3, "抱紧小电视，准备被萌到啦")):
-            body.append((ht, '<d p="%.2f,1,%d,%d,0,0,0,0">%s</d>' % (ht, SIZE, hc, hx)))
+        for ht, hx in ((0.90, "萌心预警来啦"),
+                       (1.35, "共有 %d 条弹幕正在向你飞奔而来" % n),
+                       (1.80, "抱紧小电视，准备被萌到啦")):
+            body.append((ht, '<d p="%.2f,1,%d,%d,0,0,0,0">%s</d>' % (ht, SIZE, pick(hx, ht), hx)))
     body.sort(key=lambda z: z[0])
     out.extend([b for _, b in body])
     out.append("</i>")
