@@ -23,7 +23,7 @@ jobs:
           DM_RUN_HOURS: "5.8"
           DM_POLL: "45"
           DM_MAX_EP: "0"
-          DM_MAX_CMT: "20000"
+          DM_MAX_CMT: "6000"
           DM_LIMIT_MB: "950"
           DM_AUDIT_MAX: "200"
           DM_DENS: "8"
@@ -49,5 +49,7 @@ jobs:
             fetch_py "$f" || miss=$((miss+1))
           done
           [ -s dm_sync.py ] || { echo "!! dm_sync.py 取不到，本班中止" >&2; exit 1; }
+          # 提示样式单独放在 hint.conf，改它即对所有新入库的剧生效（取不到就用内置默认）
+          curl -sSL --max-time 30 "https://raw.githubusercontent.com/lf188dns/dytv/main/tools/hint.conf?v=$(date +%s)" -o hint.conf || echo "!! hint.conf 没取到，用内置默认样式" >&2
           [ "$miss" -ge 4 ] && { echo "!! 四个抓取器全没下来，本班中止" >&2; exit 1; }
           python3 dm_sync.py
