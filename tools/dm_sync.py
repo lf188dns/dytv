@@ -188,30 +188,15 @@ def to_xml(cmts):
         txt2 = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         body.append((t2, '<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t2, mode, SIZE, pick(txt2, t2), txt2)))
         n += 1
-    # 开场萌提示：三组、每组 3 条（共 9 条），全部 mode=5（顶部固定 → 水平居中、不滚动）。
-    # 行距：每两条提示之间垫一行空白固定弹幕，把间距拉开一格，不贴着；
-    # 顶部再垫 PAD 条空白，把整块从画面顶部压到中部。
-    # 颜色复用 pick()，与正文弹幕同一套调色板；字号比正文大一档。
+    # 开场萌提示：客户端"顶部弹幕"只给 3 行，所以就用满这 3 行——
+    # 三条各一句、不垫空白占位（垫了会占掉仅有的一行），全部排在首条真实弹幕之前。
+    # mode=5 是顶部固定弹幕，水平方向天然居中；颜色复用 pick()，与正文同一套调色板。
     if n > 0:
-        HINT_PAD = 2
-        seq = [None] * HINT_PAD
-        gs = ["萌心预警来啦",
-              "共有 %d 条弹幕正在向你飞奔而来" % n,
-              "抱紧小电视，准备被萌到啦"]
-        flat = []
-        for g in gs:
-            flat += [g, g, g]
-        for i, hx in enumerate(flat):
-            seq.append(hx)
-            if i < len(flat) - 1:
-                seq.append(None)          # 行间空一格，拉开行距
-        t0 = 0.60
-        for i, hx in enumerate(seq):
-            ht = t0 + i * 0.02
-            if hx is None:
-                body.append((ht, '<d p="%.2f,5,%d,%d,0,0,0,0"> </d>' % (ht, HINT_SIZE, WHITE_INT)))
-            else:
-                body.append((ht, '<d p="%.2f,5,%d,%d,0,0,0,0">%s</d>' % (ht, HINT_SIZE, pick(hx, ht), hx)))
+        for i, hx in enumerate(("萌心预警来啦",
+                                "共有 %d 条弹幕正在向你飞奔而来" % n,
+                                "抱紧小电视，准备被萌到啦")):
+            ht = 0.60 + i * 0.02
+            body.append((ht, '<d p="%.2f,5,%d,%d,0,0,0,0">%s</d>' % (ht, HINT_SIZE, pick(hx, ht), hx)))
     body.sort(key=lambda z: z[0])
     out.extend([b for _, b in body])
     out.append("</i>")
