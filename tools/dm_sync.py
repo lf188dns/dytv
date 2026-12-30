@@ -6,7 +6,7 @@ DD = "https://dandan.wenjian.de/wenjian/api/v2"
 UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
 SIZE = 26
 # ---- 开场提示：参数全部来自同目录 hint.conf，改配置 + 跑 apply_hint.py 即全库生效 ----
-HINT_DEFAULT = dict(count=5, groups=4, gap=0.50, step=0.02, size=36, start=0.60,
+HINT_DEFAULT = dict(ver="1", mode=5, count=5, groups=4, gap=0.50, step=0.02, size=36, start=0.60,
                     text="萌心预警：共 %d 条弹幕正在向你飞奔而来",
                     color="palette", silent=6.2)
 
@@ -23,7 +23,7 @@ def _load_hint():
             k = k.strip()
             if k in cfg and v.strip():
                 cfg[k] = v.strip()
-    for k in ("count", "groups", "size"):
+    for k in ("mode", "count", "groups", "size"):
         cfg[k] = int(cfg[k])
     for k in ("gap", "step", "start", "silent"):
         cfg[k] = float(cfg[k])
@@ -45,8 +45,12 @@ def hint_color_at(g, i):
 
 
 def hint_sig():
-    """当前提示样式的特征串：用于判断某一集是否已经是最新版，避免重复重写"""
-    return ('%.2f,5,%d,%d,0,0,0,0' % (HINT["start"], HINT["size"], hint_color_at(0, 0))).encode()
+    """当前提示样式的特征：p 串 + 文案指纹，两者都命中才算已是新版（避免重复重写）
+    文案里不再放版本号，指纹取文案里 %d 之前的那段固定文字（如“萌心预警：共”）"""
+    p = ('"%.2f,%d,%d,%d,0,0,0,0"' % (HINT["start"], HINT["mode"], HINT["size"], hint_color_at(0, 0))).encode()
+    txt = HINT["text"]
+    v = (txt.split("%")[0].strip() or txt).encode()
+    return p, v
 
 
 def hint_total():
@@ -237,12 +241,12 @@ def to_xml(cmts):
     # 固定弹幕每批只挂三四秒，靠连续刷新让这句话整段挂到六秒左右，看得清。
     # mode=5 顶部固定（水平天然居中）+ 常规位置，颜色复用 pick() 与正文同一套调色板。
     if n > 0:
-        hx = HINT["text"].replace("%d", str(n))
+        hx = HINT["text"].replace("{ver}", str(HINT["ver"])).replace("%d", str(n))
         for g in range(HINT["groups"]):
             for i in range(HINT["count"]):
                 ht = HINT["start"] + g * HINT["gap"] + i * HINT["step"]
                 col = hint_color_at(g, i)
-                body.append((ht, '<d p="%.2f,5,%d,%d,0,0,0,0">%s</d>' % (ht, HINT_SIZE, col, hx)))
+                body.append((ht, '<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (ht, HINT["mode"], HINT_SIZE, col, hx)))
     body.sort(key=lambda z: z[0])
     out.extend([b for _, b in body])
     out.append("</i>")
