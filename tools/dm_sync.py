@@ -4,7 +4,7 @@ import base64, difflib, gzip, json, os, re, sys, time, importlib, hashlib, urlli
 
 DD = "https://dandan.wenjian.de/wenjian/api/v2"
 UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
-SIZE = 32
+SIZE = 26
 WHITE = (255, 255, 255)      # #DCDCDC 近白（电影天堂的白不是纯白）
 PALETTE = [
     (203, 131, 131),   # 砖红  #CB8383（原有提亮）
@@ -107,9 +107,11 @@ def get(url, timeout=25, tries=2):
 
 
 def to_xml(cmts):
-    """生成弹幕 XML。两条抗抖动处理：
-    1) 同一时刻/同一秒堆太多条 → 按秒限密度（每秒最多 60 条），多出来的顺延到下一秒；
-    2) 源里时间戳为 0 的弹幕（真人剧首集常见几百条）→ 按顺序摊到开头几秒，避免一上来炸屏抖动。
+    """生成弹幕 XML。电视端抗抖动四件事：
+    1) 字号 26（32 太大，滚动每帧只走 1~2 像素，整像素对齐会让字边缘来回跳）；
+    2) 时间轴按 1/8 秒切槽、一槽一条 → 每秒最多 8 条，超出的顺延但最多顺延 1.5 秒，再超丢弃；
+    3) 同秒重复文本合并、超 60 字长弹幕剔除（长条滚动行程最长，最占渲染）；
+    4) 时间戳为 0 的一批只保留前 120 条、按 0.15 秒摊开，避免一开场炸屏。
     """
     rows = []
     for c in cmts:
@@ -121,31 +123,47 @@ def to_xml(cmts):
         except ValueError:
             continue
         txt = (c.get("m") or "").strip()
-        if not txt:
+        if not txt or len(txt) > 60:
             continue
         if mode not in (1, 4, 5):
             mode = 1
         rows.append((t, mode, color, txt))
-    rows.sort(key=lambda r: r[0])   # 摊开 0 秒后必须重排，保证时间严格单调
+    rows.sort(key=lambda r: r[0])
+    # 同秒同文本只留一条：源站刷屏重复很多，重叠在一起看着就是“字在抖”
+    _seen, uniq = set(), []
+    for r in rows:
+        k = (int(r[0]), r[3])
+        if k in _seen:
+            continue
+        _seen.add(k); uniq.append(r)
+    rows = uniq
     if MAX_CMT > 0 and len(rows) > MAX_CMT:
-        # 等间隔抽样（不是砍掉尾巴），保证弹幕铺满整集
         step = len(rows) / float(MAX_CMT)
         rows = [rows[int(i * step)] for i in range(MAX_CMT)]
     out = ['<?xml version="1.0" encoding="UTF-8"?><i><chatserver>chat.bilibili.com</chatserver>'
            '<chatid>1</chatid><mission>0</mission><maxlimit>100000</maxlimit><state>0</state>'
            '<real_name>0</real_name><source>k-v</source>']
-    dens = {}
+    slot = (1.0 / DENS) if DENS > 0 else 0.0
+    max_push = int(1.5 / slot) if slot else 0
+    used = {}
     zero_i = 0
     n = 0
     for t, mode, color, txt in rows:
         t2 = t
-        if t2 < 0.3:                       # 时间戳为 0 的一批：依次摊到 0.3 秒之后
-            t2 = 0.3 + zero_i * 0.05
+        if t2 < 0.3:
+            if zero_i >= 120:
+                continue
+            t2 = 0.3 + zero_i * 0.15
             zero_i += 1
-        sec = int(t2)
-        if DENS > 0 and dens.get(sec, 0) >= DENS:
-            continue                        # 限密度模式下：该秒满了就丢弃（默认不启用，全保留）
-        dens[sec] = dens.get(sec, 0) + 1
+        if slot:
+            i = int(t2 / slot)
+            stop = i + max_push
+            while used.get(i) and i < stop:
+                i += 1
+            if used.get(i):
+                continue            # 顺延超过 1.5 秒还没位置：丢弃，别把时间轴拉歪
+            used[i] = 1
+            t2 = i * slot + slot * 0.5
         txt2 = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t2, mode, SIZE, pick(txt2, t2), txt2))
         n += 1
@@ -278,10 +296,10 @@ REPO_NAME = REPO.split("/")[1]
 TOKEN = os.environ.get("GITHUB_TOKEN", "") or os.environ.get("DM_PAT", "").strip()  # Actions 自带；本机跑用 DM_PAT 兜底
 PAT_ENV = os.environ.get("DM_PAT", "").strip()        # 读写分仓 / 建新仓 / 自续跑 必须
 LIMIT_MB = int(os.environ.get("DM_LIMIT_MB", "700"))   # 单仓软上限，满了自动开下一个仓
-MAX_CMT = int(os.environ.get("DM_MAX_CMT", "12000"))
+MAX_CMT = int(os.environ.get("DM_MAX_CMT", "6000"))
 MAX_EP = int(os.environ.get("DM_MAX_EP", "0"))         # 0 = 整部剧全部集
 SKIP_ANIME = os.environ.get("DM_SKIP_ANIME", "1") == "1"  # 1 = 动漫不主动批量跑，只等人上报
-DENS = int(os.environ.get("DM_DENS", "0"))              # 每秒最多上屏几条；0=不限（全保留，只摊开0秒）
+DENS = int(os.environ.get("DM_DENS", "8"))              # 每秒最多上屏几条；0=不限（全保留，只摊开0秒）
 WATCH = os.environ.get("DM_WATCH", "0") == "1"          # 1 = 常驻守望（有上报立刻灌）
 RUN_HOURS = float(os.environ.get("DM_RUN_HOURS", "5.8"))
 REFRESH_MIN_H = float(os.environ.get("DM_REFRESH_MIN", "48"))   # 收录满 48 小时才做增量刷新
