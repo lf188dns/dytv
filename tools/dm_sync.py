@@ -49,7 +49,7 @@ def _hash(s):
 def pick(text, t):
     """一条弹幕用什么颜色：白底为主、其余按截图比例铺柔和色，同一条永远同色"""
     h = _hash(text + "%.2f" % t)
-    if h < 12:
+    if h % 100 < 45:          # 45% 走白色：彩色每条都不一样，电视上边缘最闪
         return WHITE_INT
     return _TABLE[(h * 7 + len(text)) % len(_TABLE)]
 
@@ -106,6 +106,9 @@ def get(url, timeout=25, tries=2):
     raise last
 
 
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u2B00-\u2BFF\u3030\u303D]")
+
+
 def to_xml(cmts):
     """生成弹幕 XML。电视端抗抖动四件事：
     1) 字号 26（32 太大，滚动每帧只走 1~2 像素，整像素对齐会让字边缘来回跳）；
@@ -123,10 +126,11 @@ def to_xml(cmts):
         except ValueError:
             continue
         txt = (c.get("m") or "").strip()
+        txt = _EMOJI.sub("", txt).strip()
         if not txt or len(txt) > 60:
             continue
-        if mode not in (1, 4, 5):
-            mode = 1
+        # 顶部/底部固定弹幕在电视上停 4 秒不动、叠成一坨还挡字幕，统一转滚动
+        mode = 1
         rows.append((t, mode, color, txt))
     rows.sort(key=lambda r: r[0])
     # 同秒同文本只留一条：源站刷屏重复很多，重叠在一起看着就是“字在抖”
@@ -141,11 +145,12 @@ def to_xml(cmts):
         step = len(rows) / float(MAX_CMT)
         rows = [rows[int(i * step)] for i in range(MAX_CMT)]
     out = ['<?xml version="1.0" encoding="UTF-8"?><i><chatserver>chat.bilibili.com</chatserver>'
-           '<chatid>1</chatid><mission>0</mission><maxlimit>100000</maxlimit><state>0</state>'
-           '<real_name>0</real_name><source>k-v</source>']
+           '<chatid>1</chatid><mission>0</mission><maxlimit>%d</maxlimit><state>0</state>'
+           '<real_name>0</real_name><source>k-v</source>' % MAX_CMT]
     slot = (1.0 / DENS) if DENS > 0 else 0.0
     max_push = int(1.5 / slot) if slot else 0
     used = {}
+    uh = {}                  # 片头独立槽位表
     zero_i = 0
     n = 0
     for t, mode, color, txt in rows:
@@ -153,17 +158,30 @@ def to_xml(cmts):
         if t2 < 0.3:
             if zero_i >= 120:
                 continue
-            t2 = 0.3 + zero_i * 0.15
+            t2 = 2.0 + zero_i * 0.15       # 起播前 2 秒静默，别跟首帧渲染抢资源
             zero_i += 1
+        elif t2 < 2.0:
+            continue
         if slot:
-            i = int(t2 / slot)
-            stop = i + max_push
-            while used.get(i) and i < stop:
-                i += 1
-            if used.get(i):
-                continue            # 顺延超过 1.5 秒还没位置：丢弃，别把时间轴拉歪
-            used[i] = 1
-            t2 = i * slot + slot * 0.5
+            if t2 < 30:                 # 片头打卡段最密，单独压到每秒 3 条
+                s2 = 1.0 / 3
+                i = int(t2 / s2)
+                stop = i + int(1.5 / s2)
+                while uh.get(i) and i < stop:
+                    i += 1
+                if uh.get(i):
+                    continue
+                uh[i] = 1
+                t2 = i * s2 + s2 * 0.5
+            else:
+                i = int(t2 / slot)
+                stop = i + max_push
+                while used.get(i) and i < stop:
+                    i += 1
+                if used.get(i):
+                    continue
+                used[i] = 1
+                t2 = i * slot + slot * 0.5
         txt2 = txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         out.append('<d p="%.2f,%d,%d,%d,0,0,0,0">%s</d>' % (t2, mode, SIZE, pick(txt2, t2), txt2))
         n += 1
