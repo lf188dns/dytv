@@ -183,6 +183,14 @@ def to_xml(cmts):
         # 顶部/底部固定弹幕在电视上停 4 秒不动、叠成一坨还挡字幕，统一转滚动
         mode = 1
         rows.append((t, mode, color, txt))
+    # 防呆：源平台若把弹幕时间写成毫秒（×1000，如腾讯 time_offset），时间轴会整体被拉到几万秒后，
+    # 客户端表现就是「只有开场提示、后面一片空白」。这里按中位时间判定，整体还原成秒再排。
+    if len(rows) > 20:
+        _ts = sorted(r[0] for r in rows)
+        _med = _ts[len(_ts) // 2]
+        if _med > 10800:
+            rows = [(r[0] / 1000.0, r[1], r[2], r[3]) for r in rows]
+            print('!! 弹幕时间戳疑似毫秒（中位 %.0f 秒），已整体 /1000 还原' % _med, flush=True)
     rows.sort(key=lambda r: r[0])
     # 同秒同文本只留一条：源站刷屏重复很多，重叠在一起看着就是“字在抖”
     _seen, uniq = set(), []
