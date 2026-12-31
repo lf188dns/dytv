@@ -81,9 +81,11 @@ def danmu_one(vid):
             c = (b.get("content") or "").strip()
             if not c: continue
             off = b.get("time_offset")
+            ms = off is not None          # time_offset 是毫秒，time 才是秒
             if off is None: off = b.get("time")
             try: off = float(off)
             except Exception: continue
+            if ms: off = off / 1000.0
             rows.append((off, c, str(b.get("uid") or "")))
         time.sleep(0.05)
     rows.sort()
